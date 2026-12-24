@@ -6,7 +6,7 @@ license = "Apache-2.0"
 description = "A remote control for a monitor: its pictures, its keyboard and its settings"
 
 [dependencies]
-# The local web server of the page. Small and synchronous: one request at a time is enough.
+# The local web server of the page. Small and synchronous: a few threads take the requests.
 tiny_http = "0.12"
 serde_json = "1"
 

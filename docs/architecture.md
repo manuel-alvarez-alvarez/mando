@@ -123,7 +123,8 @@ has an `Origin`, that origin must be the server's own.
 | Route | What |
 | --- | --- |
 | `GET /` | the page |
-| `GET /api/state` | `{"monitor": id, "kvm": port, "sound": input \| null, "layout": {mode, main, second, size, place} \| null}` |
+| `GET /api/state` | `{"monitor": id, "kvm": port, "sound": input \| null, "layout": {mode, main, second, size, place} \| null}`. Always read from the monitor |
+| `GET /api/events` | a stream of server-sent events. `data: {state}`: the state, when it changed, after any `POST`, and when a page comes; `data: {"error": ...}` while the monitor does not answer. `event: setting` with `data: {name, value, ..., by}`: a setting that a page changed, with the name that page sent in `X-Mando` |
 | `GET /api/profile` | `{id, name, screen: {inputs, modes, sizes, places} \| null, keyboard: {ports} \| null, sound: {sources} \| null}` |
 | `POST /api/layout` | any of `mode`, `main`, `second`, `size`, `place`, `keyboard` |
 | `GET /api/settings` | the whole table |
@@ -254,6 +255,40 @@ step, no framework.
 - Theme: every color is defined once with `light-dark()`; three buttons
   (light, system, dark) set `data-theme` and keep it in `localStorage`.
 - It polls the state every 5 s and again when the tab becomes visible.
+
+## Many devices at once
+
+Eight threads take the requests (`WORKERS`, `respond`). The monitor still
+takes one command at a time, which `channel` sees to, but the page, its
+files and every answer that needs no monitor do not wait behind a read of
+it. With one request at a time, each device waited for the reads of all
+the others: with four pages open, the page itself took 1.5 s to arrive
+(run, on a Mac).
+
+The state is pushed, not asked for. A page that can be seen keeps
+`GET /api/events` open, a stream of server-sent events; the open ends of
+those requests are the `LISTENERS`. One thread (`watch`) reads the state
+every 10 seconds while a page listens, and writes it to every page when it
+differs from what it told last. A `POST` wakes it at once, so what one
+device changes shows on the others within a read. A page that comes
+wakes it too. With no page listening the monitor is left alone. A line that says nothing goes out on the quiet rounds; it
+keeps the stream open and finds the pages that left.
+
+One read of the state is seven reads of the monitor, most of a second on
+the Radxa; when every page asked every 5 seconds, a few open pages kept
+the monitor busy. A page hidden behind another tab closes its stream and
+opens it again when it is seen. The page asks on no schedule of its own:
+a stream that broke opens again by itself, and each failed try counts as
+an answer missed, so a server that is gone shows as such.
+
+A setting changed on one page is told to all of them as an event of its
+own (`changed`, `tell`), with what the monitor answered and the name of
+the page that asked. The other pages show it in the setting's row and
+tile, and read again what that setting changes besides itself; the page
+that asked ignores it, since it has the answer already.
+
+`GET /api/state` itself always reads the monitor: the Reload button and
+the page's first question use it.
 
 ## Installers
 

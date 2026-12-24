@@ -251,6 +251,73 @@ fn shown(link: &mut dyn Link, profile: &Profile) -> Value {
     json!({ "monitor": profile.id, "kvm": kvm, "sound": sound, "layout": layout })
 }
 
+/// The pages that listen for the state: the open ends of their requests to
+/// `/api/events`. One thread reads the monitor for all of them (`watch`)
+/// and writes to each what changed, so a page does not ask again and again
+/// and ten pages cost the monitor what one does.
+static LISTENERS: Mutex<Vec<Box<dyn io::Write + Send>>> = Mutex::new(Vec::new());
+/// Set to wake the watcher before its time: a page came, or something changed.
+static NEWS: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+/// How often the monitor is read while a page listens: a change made at the
+/// monitor itself, or by its own rules, shows within this.
+const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn nudge() {
+    *NEWS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+    NEWS.1.notify_one();
+}
+
+/// The event for a setting that a page changed: what the monitor answered,
+/// and the page that asked (`by`), which knows it already.
+fn changed(answer: &Value, by: &str) -> String {
+    let mut told = answer.clone();
+    told["by"] = json!(by);
+    format!("event: setting\ndata: {told}\n\n")
+}
+
+/// Writes a line to every page that listens, and lets go of those that left.
+fn tell(line: &str) {
+    let mut pages = LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    pages.retain_mut(|page| page.write_all(line.as_bytes()).and_then(|_| page.flush()).is_ok());
+}
+
+/// Takes the open end of a request as a listener. The answer is written
+/// here by hand, since it never ends: the web server's own answers are
+/// whole ones.
+fn listen(request: tiny_http::Request) {
+    let mut page = request.into_writer();
+    // `retry`: how soon a page that lost the stream asks for it again.
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nretry: 3000\n\n";
+    // The watcher, woken, reads the state and sends it to this page with the others.
+    if page.write_all(head.as_bytes()).and_then(|_| page.flush()).is_ok() {
+        LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(page);
+        nudge();
+    }
+}
+
+/// Reads the state while a page listens and tells every page: at once when
+/// woken, otherwise when it differs from what was told last. With no page
+/// listening the monitor is left alone.
+fn watch() {
+    let mut told = String::new();
+    loop {
+        let woken = {
+            let news = NEWS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mut news, _) = NEWS.1.wait_timeout_while(news, EVERY, |news| !*news).unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *news)
+        };
+        if LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty() {
+            told.clear();
+            continue;
+        }
+        let now = state().unwrap_or_else(|error| json!({ "error": error.to_string() })).to_string();
+        // A line that says nothing keeps the stream open, and finds the pages that left.
+        let line = if woken || now != told { format!("data: {now}\n\n") } else { ": nothing new\n\n".to_string() };
+        told = now;
+        tell(&line);
+    }
+}
+
 fn state() -> io::Result<Value> {
     let _one = channel();
     let (mut link, profile) = open()?;
@@ -563,6 +630,8 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         // An experiment: one read through the USB-C controller of the monitor.
         (false, "/usb") => (200, "text/html; charset=utf-8", include_str!("usb.html").to_string()),
         (false, "/api/state") => said(state()),
+        // Not answered here: `respond` keeps the request open as a listener.
+        (false, "/api/events") => (200, EVENTS, String::new()),
         (false, "/api/settings") => (200, json, table(profile()).to_string()),
         (false, path) if path.starts_with("/api/values?names=") => said(gets(&path["/api/values?names=".len()..])),
         (false, "/api/profile") => (200, json, describe(profile()).to_string()),
@@ -604,8 +673,10 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         (true, path) if path.starts_with("/api/settings/") => {
             let body = body(request);
             let confirmed = body.as_ref().and_then(|body| body.get("confirmed")).and_then(Value::as_bool) == Some(true);
+            // The other pages show the same setting: they are told what it is now.
+            let by = header(request, "X-Mando").unwrap_or_default().to_string();
             match field(&body, "value") {
-                Some(value) => said(set(&path["/api/settings/".len()..], &value, confirmed)),
+                Some(value) => said(set(&path["/api/settings/".len()..], &value, confirmed).inspect(|answer| tell(&changed(answer, &by)))),
                 None => fail(400, "the body needs a value, as text".into()),
             }
         }
@@ -763,21 +834,57 @@ fn serve(options: Options) -> io::Result<()> {
         let place = tls::place().map(|place| place.display().to_string()).unwrap_or_default();
         println!("a browser warns until its device trusts this computer's certificate: {scheme}://127.0.0.1{at}/ca.crt, or the file {place}");
     }
-    for mut request in server.incoming_requests() {
-        let (status, kind, body) = answer(&mut request, &door);
+    // Several requests at a time. The monitor still takes one command at a
+    // time (`channel`), but the page, its files and what needs no monitor do
+    // not wait behind a read of it: with one request at a time, every device
+    // waited for the reads of all the others.
+    std::thread::spawn(watch);
+    let server = std::sync::Arc::new(server);
+    let workers: Vec<_> = (0..WORKERS)
+        .map(|_| {
+            let (server, door, authority) = (server.clone(), door.clone(), authority.clone());
+            std::thread::spawn(move || {
+                while let Ok(request) = server.recv() {
+                    respond(request, &door, authority.as_deref());
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        let _ = worker.join();
+    }
+    Ok(())
+}
+
+/// Requests answered at the same time. Most wait for the monitor; a few
+/// more than the devices of a home leaves some free for the rest.
+const WORKERS: usize = 8;
+
+/// The kind of the answer that is a stream of events.
+const EVENTS: &str = "text/event-stream";
+
+fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>) {
+    {
+        let (status, kind, body) = answer(&mut request, door);
+        if *request.method() == tiny_http::Method::Post {
+            // The pages that listen are told what the change made of the monitor.
+            nudge();
+        }
+        if kind == EVENTS {
+            return listen(request);
+        }
         // The icons and the manifest of the page as an app: files of the program, for whoever may ask the rest.
         let get = *request.method() == tiny_http::Method::Get && status == 404;
         let path = request.url().split('?').next().unwrap_or_default();
-        let (status, kind, body) = match (asset(path).filter(|_| get), authority.as_ref().filter(|_| get && path == "/ca.crt")) {
+        let (status, kind, body) = match (asset(path).filter(|_| get), authority.filter(|_| get && path == "/ca.crt")) {
             (Some((kind, file)), _) => (200, kind, file.to_vec()),
             // What a device needs to trust this server: the authority's certificate, never its key.
-            (None, Some(authority)) => (200, "application/x-x509-ca-cert", authority.clone().into_bytes()),
+            (None, Some(authority)) => (200, "application/x-x509-ca-cert", authority.as_bytes().to_vec()),
             (None, None) => (status, kind, body.into_bytes()),
         };
         let kind = tiny_http::Header::from_bytes("Content-Type", kind).expect("a fixed header");
         let _ = request.respond(tiny_http::Response::from_data(body).with_status_code(status).with_header(kind));
     }
-    Ok(())
 }
 
 const USAGE: &str = "usage: mando status
@@ -891,6 +998,18 @@ mod tests {
         assert_eq!(monitor.1, [5]);
         sound_to(&mut monitor, profile, "no-such-input");
         assert_eq!(monitor.1, [5]);
+    }
+
+    #[test]
+    fn a_changed_setting_is_told_as_an_event_of_its_own() {
+        let line = super::changed(&serde_json::json!({ "name": "volume", "value": "30", "min": 0, "max": 100 }), "page-7");
+        let (kind, rest) = line.split_once('\n').unwrap();
+        assert_eq!(kind, "event: setting");
+        // One line of data, then the empty line that ends an event.
+        let data = rest.strip_prefix("data: ").and_then(|rest| rest.strip_suffix("\n\n")).unwrap();
+        assert!(!data.contains('\n'));
+        let told: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(told, serde_json::json!({ "name": "volume", "value": "30", "min": 0, "max": 100, "by": "page-7" }));
     }
 
     #[test]
