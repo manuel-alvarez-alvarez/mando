@@ -277,8 +277,9 @@ keeps the stream open and finds the pages that left.
 One read of the state is seven reads of the monitor, most of a second on
 the Radxa; when every page asked every 5 seconds, a few open pages kept
 the monitor busy. A page hidden behind another tab closes its stream and
-opens it again when it is seen. Where the stream is not open, the page
-asks by itself every 10 seconds.
+opens it again when it is seen. The page asks on no schedule of its own:
+a stream that broke opens again by itself, and each failed try counts as
+an answer missed, so a server that is gone shows as such.
 
 A setting changed on one page is told to all of them as an event of its
 own (`changed`, `tell`), with what the monitor answered and the name of

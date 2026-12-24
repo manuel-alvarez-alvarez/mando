@@ -738,6 +738,9 @@
       try { take(JSON.parse(event.data)); } catch (error) { missed(); }
     };
     events.addEventListener('setting', told);
+    // A stream that broke opens again by itself, every few seconds. Each failed try counts as an
+    // answer missed, so a server that is gone shows as such.
+    events.onerror = () => { if (!busy && !hand) missed(); };
   }
   function hush() { if (events) { events.close(); events = null; } }
   // A setting that another page changed: its row and its tile here show the new value.
@@ -1330,9 +1333,7 @@
   call('/api/computers').then(showWiring).catch(() => {}).then(() => state && showState(state));
   call('/api/profile').then(useProfile).catch(() => {}).then(build).catch((error) => { document.getElementById('groups').textContent = 'The list of settings did not load: ' + error.message + '.'; })
     .then(refresh);
-  // The state comes by the stream. Without one (an old browser, or the stream is broken for now), the
-  // page asks every ten seconds, while someone can see it.
+  // From here on the state comes by the stream: the page does not ask on a schedule.
   listen();
-  setInterval(() => { if (!document.hidden && !dialog.open && !(events && events.readyState === 1)) refresh(); }, 10000);
 </script>
 </html>
