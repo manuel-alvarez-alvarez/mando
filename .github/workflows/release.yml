@@ -1,7 +1,8 @@
 # One workflow for the three things a release needs:
 #
-#   on a pull request   the program is built for every system and tested, so
-#                       that a release cannot be the first time it is built;
+#   on a pull request   the program is built for every system, so that a
+#                       release cannot be the first time it is built (the
+#                       tests are in test.yml);
 #   on a push to main   release-please keeps a pull request open with the
 #                       next version and its notes, made from the commits;
 #   when that pull      release-please makes the release and its notes, and
@@ -20,37 +21,6 @@ on:
 permissions: {}
 
 jobs:
-  lint:
-    name: Scripts and messages
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: The shell scripts
-        run: shellcheck install.sh uninstall.sh .githooks/commit-msg
-      - name: The PowerShell scripts parse
-        # No more than that: they were never run on Windows.
-        shell: pwsh
-        run: |
-          $bad = 0
-          foreach ($file in 'install.ps1', 'uninstall.ps1') {
-            $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
-            foreach ($one in $errors) { Write-Host "::error file=$file,line=$($one.Extent.StartLineNumber)::$($one.Message)"; $bad = 1 }
-          }
-          exit $bad
-      - name: The title is a Conventional Commit
-        # It becomes the commit on main, which the version and the notes are made from.
-        env:
-          TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
-          .githooks/commit-msg "$RUNNER_TEMP/title"
-
   release-please:
     name: Version and notes
     if: github.event_name == 'push'
@@ -83,14 +53,12 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             os: macos-15
-            test: true
           - target: x86_64-apple-darwin
             os: macos-15
           # The older Ubuntu on purpose: a program runs where the C library
           # is at least as new as where it was built (here 2.35).
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-22.04
-            test: true
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04
             packages: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
@@ -119,9 +87,6 @@ jobs:
           sudo apt-get update -q
           # shellcheck disable=SC2086  # a list of names
           sudo apt-get install -y -q --no-install-recommends $PACKAGES
-      - name: Tests
-        if: matrix.test
-        run: cargo test --locked --target "$TARGET"
       - name: Build
         run: cargo build --release --locked --target "$TARGET"
       - name: Package

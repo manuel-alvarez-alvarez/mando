@@ -8,13 +8,14 @@ it exists and has not happened yet.
 
 ## How a release is made
 
-Everything is in `.github/workflows/release.yml`.
+Everything is in `.github/workflows/release.yml`. The tests are apart, in
+`.github/workflows/test.yml`: on every pull request and on `main` after
+every merge they run the unit tests on macOS, Linux and Windows, run
+`shellcheck`, parse the PowerShell scripts and the page's script, and on a
+pull request refuse a title that is not a Conventional Commit.
 
-1. **Every pull request** builds the program for the five targets below
-   and runs the tests on macOS and on Linux, so that a release is never
-   the first time the program is built. It also runs `shellcheck`, parses
-   the PowerShell scripts, and refuses a title that is not a Conventional
-   Commit.
+1. **Every pull request** builds the program for the five targets below,
+   so that a release is never the first time the program is built.
 2. **Every push to `main`** runs [release-please](https://github.com/googleapis/release-please).
    It keeps one pull request open, "chore(main): release X.Y.Z", with the
    next version in `Cargo.toml` and `Cargo.lock` and the notes in

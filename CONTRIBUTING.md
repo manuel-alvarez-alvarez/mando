@@ -84,8 +84,9 @@ branch and a pull request.
 5. The pull request is squash-merged once the checks above pass and it
    has been reviewed. Delete the branch after.
 
-GitHub builds every pull request for all five targets, runs the tests,
-and refuses a title that is not a Conventional Commit.
+GitHub checks every pull request, and `main` again after the merge: the
+tests on macOS, Linux and Windows, the scripts, and a build for all five
+targets. It refuses a title that is not a Conventional Commit.
 
 ## Releases
 
