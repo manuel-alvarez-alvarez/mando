@@ -218,7 +218,13 @@ LINES
 
 # ---- Where things go.
 
-HERE=$(cd "$(dirname "$0")" && pwd)
+# The folder of the source: the one this script is in. Piped into a shell
+# (curl ... | sh) the script is in no folder, and the one it was started in
+# is not its source: whatever lies there is neither built nor installed.
+HERE=''
+case "$0" in
+    install.sh | */install.sh) [ -f "$0" ] && HERE=$(cd "$(dirname "$0")" && pwd) ;;
+esac
 PROGRAM="$HOME/.local/bin/mando"
 AGENT="$HOME/Library/LaunchAgents/mando.plist"
 UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/mando.service"
@@ -367,8 +373,11 @@ sha256() {
 # The tag of the newest release: where the address of "latest" leads.
 latest() {
     led=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -m 20 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null) || return 1
+    led=${led##*/releases/tag/}
+    # A version and nothing else: it goes into an address and onto the screen.
     case "$led" in
-        */releases/tag/v[0-9]*) printf '%s' "${led##*/}" ;;
+        *[!0-9A-Za-z.-]*) return 1 ;;
+        v[0-9]*) printf '%s' "$led" ;;
         *) return 1 ;;
     esac
 }
@@ -453,10 +462,17 @@ $ATTESTED"
 }
 
 program_from_source() {
+    if [ -z "$HERE" ]; then
+        fail "The source of the program is not here to build."
+        then_ "Get it and run the installer from its folder:
+  git clone https://github.com/$REPO && cd mando && ./install.sh --from-source"
+        stop
+    fi
     CARGO=$(command -v cargo 2>/dev/null || true)
     [ -z "$CARGO" ] && [ -x "$HOME/.cargo/bin/cargo" ] && CARGO="$HOME/.cargo/bin/cargo"
     BUILT="$HERE/target/release/mando"
-    if [ -n "$CARGO" ] && [ -f "$HERE/Cargo.toml" ]; then
+    # The source of this program and of no other: its Cargo.toml says so.
+    if [ -n "$CARGO" ] && grep -q '^name = "mando"$' "$HERE/Cargo.toml" 2>/dev/null; then
         if ! work "Building the program from its source" "$CARGO" build --release --manifest-path "$HERE/Cargo.toml"; then
             fail "The program did not build."
             then_ "$SAID"

@@ -59,7 +59,10 @@ Ubuntu 22.04, so they need a C library of version 2.35 or newer (Debian
 `install.sh` and `install.ps1` take the released program for the computer
 they run on, and build from source only where there is none to download
 (no release yet, a private repository, no network, another kind of
-computer) or with `--from-source`.
+computer) or with `--from-source`. The source is the folder the
+installer is in, and nothing else: piped into a shell (`curl ... | sh`)
+it is in no folder, so with nothing to download it stops. It does not
+build or install what happens to lie in the folder it was started in.
 
 Once a file is downloaded, anything wrong with it stops the install. It
 is never a reason to go on quietly another way.
@@ -109,6 +112,11 @@ job has only the permissions it uses.
   version are installed; a wrong SHA-256, a missing `SHA256SUMS`, a
   failed attestation, and `require` without `gh` each stop the install
   with nothing installed; no release leads to a build from source.
+- *Run*, on a Mac, in the installer sandbox (2026-12-24): piped into a
+  shell with no release to download, in a folder that held another
+  `Cargo.toml` and a program named `mando`, `install.sh` stopped; that
+  program was neither run nor installed. `./install.sh --from-source`
+  installed as before.
 - *Written*: `install.ps1` (never run, like the rest of Windows).
 - *Run* on GitHub: the builds of the five targets, the tests on the
   three systems, and release 0.1.0 with its notes and files. The
