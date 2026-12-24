@@ -44,7 +44,7 @@ fn invoke(target: &str, arguments: Value) -> io::Result<()> {
             continue;
         };
         let send = |socket: &mut tungstenite::WebSocket<TcpStream>, value: Value| {
-            socket.send(Message::Text(format!("{value}{END}"))).map_err(io::Error::other)
+            socket.send(Message::Text(format!("{value}{END}").into())).map_err(io::Error::other)
         };
         send(&mut socket, json!({"protocol": "json", "version": 1}))?;
         send(&mut socket, json!({"type": 1, "invocationId": "1", "target": target, "arguments": arguments}))?;
