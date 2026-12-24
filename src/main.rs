@@ -251,10 +251,38 @@ fn shown(link: &mut dyn Link, profile: &Profile) -> Value {
     json!({ "monitor": profile.id, "kvm": kvm, "sound": sound, "layout": layout })
 }
 
-fn state() -> io::Result<Value> {
+/// What was read last for `state`, and when. Every open page asks every few
+/// seconds, and one answer costs the monitor most of a second: the pages
+/// share it. A request that changes anything forgets it (`forget_state`).
+static SHOWN: Mutex<Option<(std::time::Instant, Value)>> = Mutex::new(None);
+const FRESH: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn recent_state() -> Option<Value> {
+    let shown = SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    shown.as_ref().filter(|(at, _)| at.elapsed() < FRESH).map(|(_, value)| value.clone())
+}
+
+fn forget_state() {
+    *SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// `fresh`: from the monitor, whatever was read a moment ago.
+fn state(fresh: bool) -> io::Result<Value> {
+    if let Some(recent) = recent_state().filter(|_| !fresh) {
+        return Ok(recent);
+    }
     let _one = channel();
+    // Another caller may have read it while this one waited for the channel.
+    if let Some(recent) = recent_state().filter(|_| !fresh) {
+        return Ok(recent);
+    }
     let (mut link, profile) = open()?;
-    Ok(shown(link.as_mut(), profile))
+    let value = shown(link.as_mut(), profile);
+    // Only what the monitor answered is worth keeping.
+    if !value["layout"].is_null() {
+        *SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((std::time::Instant::now(), value.clone()));
+    }
+    Ok(value)
 }
 
 /// What the page needs to know of the monitor before it draws: what it is,
@@ -562,7 +590,8 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         (false, "/") => (200, "text/html; charset=utf-8", include_str!("page.html").to_string()),
         // An experiment: one read through the USB-C controller of the monitor.
         (false, "/usb") => (200, "text/html; charset=utf-8", include_str!("usb.html").to_string()),
-        (false, "/api/state") => said(state()),
+        (false, "/api/state") => said(state(false)),
+        (false, "/api/state?fresh=1") => said(state(true)),
         (false, "/api/settings") => (200, json, table(profile()).to_string()),
         (false, path) if path.starts_with("/api/values?names=") => said(gets(&path["/api/values?names=".len()..])),
         (false, "/api/profile") => (200, json, describe(profile()).to_string()),
@@ -571,7 +600,7 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
             None => fail(400, "the body needs what to change: mode, main, second, size, place, keyboard".into()),
         },
         (true, "/api/kvm") => match field(&body(request), "mode") {
-            Some(mode) => said(set(KVM, &mode, false).and_then(|_| state())),
+            Some(mode) => said(set(KVM, &mode, false).and_then(|_| state(true))),
             None => fail(400, "the body needs a mode".into()),
         },
         (true, "/api/switch") => match field(&body(request), "input") {
@@ -763,21 +792,54 @@ fn serve(options: Options) -> io::Result<()> {
         let place = tls::place().map(|place| place.display().to_string()).unwrap_or_default();
         println!("a browser warns until its device trusts this computer's certificate: {scheme}://127.0.0.1{at}/ca.crt, or the file {place}");
     }
-    for mut request in server.incoming_requests() {
-        let (status, kind, body) = answer(&mut request, &door);
+    // Several requests at a time. The monitor still takes one command at a
+    // time (`channel`), but the page, its files and what needs no monitor do
+    // not wait behind a read of it: with one request at a time, every device
+    // waited for the reads of all the others.
+    let server = std::sync::Arc::new(server);
+    let workers: Vec<_> = (0..WORKERS)
+        .map(|_| {
+            let (server, door, authority) = (server.clone(), door.clone(), authority.clone());
+            std::thread::spawn(move || {
+                while let Ok(request) = server.recv() {
+                    respond(request, &door, authority.as_deref());
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        let _ = worker.join();
+    }
+    Ok(())
+}
+
+/// Requests answered at the same time. Most wait for the monitor; a few
+/// more than the devices of a home leaves some free for the rest.
+const WORKERS: usize = 8;
+
+fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>) {
+    {
+        // A change makes what was read before it old, when it starts and when it ends.
+        let changes = *request.method() == tiny_http::Method::Post;
+        if changes {
+            forget_state();
+        }
+        let (status, kind, body) = answer(&mut request, door);
+        if changes {
+            forget_state();
+        }
         // The icons and the manifest of the page as an app: files of the program, for whoever may ask the rest.
         let get = *request.method() == tiny_http::Method::Get && status == 404;
         let path = request.url().split('?').next().unwrap_or_default();
-        let (status, kind, body) = match (asset(path).filter(|_| get), authority.as_ref().filter(|_| get && path == "/ca.crt")) {
+        let (status, kind, body) = match (asset(path).filter(|_| get), authority.filter(|_| get && path == "/ca.crt")) {
             (Some((kind, file)), _) => (200, kind, file.to_vec()),
             // What a device needs to trust this server: the authority's certificate, never its key.
-            (None, Some(authority)) => (200, "application/x-x509-ca-cert", authority.clone().into_bytes()),
+            (None, Some(authority)) => (200, "application/x-x509-ca-cert", authority.as_bytes().to_vec()),
             (None, None) => (status, kind, body.into_bytes()),
         };
         let kind = tiny_http::Header::from_bytes("Content-Type", kind).expect("a fixed header");
         let _ = request.respond(tiny_http::Response::from_data(body).with_status_code(status).with_header(kind));
     }
-    Ok(())
 }
 
 const USAGE: &str = "usage: mando status
@@ -805,13 +867,13 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let show = |value: Value| println!("{value}");
     let result = match args.as_slice() {
-        ["status"] => state().map(show),
+        ["status"] => state(true).map(show),
         ["list"] => list(None),
         ["list", group] => list(Some(group)),
         ["get", name] => get(name).map(show),
         ["set", name, value] => set(name, value, false).map(show),
         ["set", name, value, "--yes"] => set(name, value, true).map(show),
-        ["kvm", mode] => set(KVM, mode, false).and_then(|_| state()).map(show),
+        ["kvm", mode] => set(KVM, mode, false).and_then(|_| state(true)).map(show),
         ["switch", input] => switch(input),
         ["computers"] => Ok(show(computers::report(&computers::load(computers::file().as_ref(), profile()), profile()))),
         ["monitor"] => Ok(show(describe(profile()))),

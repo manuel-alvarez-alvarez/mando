@@ -123,7 +123,7 @@ has an `Origin`, that origin must be the server's own.
 | Route | What |
 | --- | --- |
 | `GET /` | the page |
-| `GET /api/state` | `{"monitor": id, "kvm": port, "sound": input \| null, "layout": {mode, main, second, size, place} \| null}` |
+| `GET /api/state` | `{"monitor": id, "kvm": port, "sound": input \| null, "layout": {mode, main, second, size, place} \| null}`. Shared between callers for 3 seconds; any `POST` forgets it. `?fresh=1` (the Reload button) asks the monitor itself |
 | `GET /api/profile` | `{id, name, screen: {inputs, modes, sizes, places} \| null, keyboard: {ports} \| null, sound: {sources} \| null}` |
 | `POST /api/layout` | any of `mode`, `main`, `second`, `size`, `place`, `keyboard` |
 | `GET /api/settings` | the whole table |
@@ -254,6 +254,21 @@ step, no framework.
 - Theme: every color is defined once with `light-dark()`; three buttons
   (light, system, dark) set `data-theme` and keep it in `localStorage`.
 - It polls the state every 5 s and again when the tab becomes visible.
+
+## Many devices at once
+
+Eight threads take the requests (`WORKERS`, `respond`). The monitor still
+takes one command at a time, which `channel` sees to, but the page, its
+files and every answer that needs no monitor do not wait behind a read of
+it. With one request at a time, each device waited for the reads of all
+the others: with four pages open, the page itself took 1.5 s to arrive
+(run, on a Mac).
+
+Every open page asks for the state every 5 seconds, and one answer is
+seven reads of the monitor: most of a second on the Radxa. So `state`
+keeps its last answer for 3 seconds and the pages share it. A `POST`
+forgets it when it starts and when it ends, so a change is never hidden
+by what was read before it.
 
 ## Installers
 

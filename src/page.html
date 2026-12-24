@@ -699,7 +699,8 @@
   async function refresh(forced) {
     if (!forced && (busy || hand)) return;
     try {
-      const now = await call('/api/state');
+      // The pages share one read of a few seconds; the Reload button asks the monitor itself.
+      const now = await call(forced ? '/api/state?fresh=1' : '/api/state');
       // Another monitor than the page was drawn for: everything is asked again.
       if (monitor && now.monitor && now.monitor !== monitor.id) return location.reload();
       // An answer without the layout is half an answer: a read was missed. Unless this monitor has none to give.
