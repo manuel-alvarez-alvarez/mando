@@ -1,0 +1,38 @@
+# Dependabot proposes updates as pull requests, once a week.
+#
+# Their titles are Conventional Commits, as the title check asks:
+# "build(deps): ..." for the crates, "ci(deps): ..." for the actions.
+# Neither kind makes a release by itself.
+
+version: 2
+updates:
+  # The crates of the program (Cargo.toml and Cargo.lock).
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: build
+      include: scope
+    # Small steps come together in one pull request; a new major version,
+    # which may need changes in the code, comes alone.
+    groups:
+      crates:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  # The actions of the workflows. They are pinned to commits; Dependabot
+  # moves the commit and the version written beside it together.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ['*']
+    open-pull-requests-limit: 5
