@@ -1,0 +1,31 @@
+[package]
+name = "mando"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A remote control for a monitor: its pictures, its keyboard and its settings"
+
+[dependencies]
+# The local web server of the page. Small and synchronous: one request at a time is enough.
+tiny_http = "0.12"
+serde_json = "1"
+
+[target.'cfg(not(windows))'.dependencies]
+# The page over HTTPS: the server's side of it, and the certificates this
+# computer makes for itself. Both build C code, which the Windows backend,
+# never run, is spared.
+tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+rcgen = { version = "0.14", features = ["x509-parser"] }
+# The port of multicast DNS, shared with the system's own answerer.
+socket2 = { version = "0.6", features = ["all"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The ioctl that selects the monitor on an I2C bus.
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The WebSocket to the service of the Philips program, which is the only way to
+# send the KVM command on Windows.
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+# The standard monitor interface of Windows, for the input.
+windows-sys = { version = "0.59", features = ["Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_Foundation"] }

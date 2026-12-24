@@ -1,0 +1,268 @@
+# Architecture
+
+One Rust binary, `mando`. It has a command line and, with `serve`, a small
+synchronous HTTP server (`tiny_http`) that gives one web page and a JSON
+API. Both end in the same functions of `main.rs`.
+
+```
+command line ─┐
+              ├─ main.rs ── Profile (what this monitor is) ── Link (backend) ── DDC/CI ── monitor
+HTTP + page ──┘                │
+                               └─ computers.json (the owner's names; never sent to the monitor)
+```
+
+## The layers
+
+**`Link`** (`profile.rs`): the control channel of one display. A backend
+gives it: `get(setting) -> (max, current)`, `set(setting, value)`,
+`model()`. It knows nothing about what a code means. Backends:
+`macos.rs` (IOAVService, Apple silicon), `linux.rs` (`/dev/i2c-*`),
+`windows.rs` (see `platforms.md`). macOS and Linux share the framing in
+`ddc.rs`.
+
+**`Profile`** (`profile.rs`): everything specific to one model of monitor.
+Its table of settings, how a setting is written, and two optional parts:
+`Screen` (inputs, layouts, reading and writing a `Layout`), `Keyboard`
+(the KVM's ports) and `Sound` (which input the speakers play). The full field list is in `adding-a-monitor.md`.
+
+**`monitors::recognize`**: finds the profile of a display. It asks the
+display for its model (a standard capability request) and looks the model
+up in every profile's `models`. An unknown model gets no further command,
+and the error names the model. Inside one run (the server), the profile
+found last is tried first with one read of its `probe` setting, which is
+faster than asking the model again. Consequence: with two displays on the
+same computer, the other display also receives that probe read.
+
+**`main.rs`**: `open()` returns `(Box<dyn Link>, &'static Profile)`.
+`channel()` holds a lock so that one command at a time reaches the monitor:
+a mutex inside the process and a lock file (`mando.lock` in the temporary
+folder) between processes. Two programs talking at once get each other's
+replies. `profile()` must not be called while the channel is held.
+
+## Settings
+
+`settings.rs` defines a `Setting`: `name`, `group`, `code` (`Vcp(u8)`
+standard, or `Tpv(u8)` for the private codes of TPV-built monitors),
+`kind`, `part`, `warning`, and the maker's own name for it.
+
+| Kind | Meaning |
+| --- | --- |
+| `Range { min, max }` | a number; without `max`, up to the maximum in the monitor's reply |
+| `Choice(values)` | one of the named values |
+| `Action(value)` | the monitor does something when this value is written; nothing to read |
+| `Command(values)` | an action that takes one of several named values |
+| `Info` | read only |
+| `Wide(code)` | read only, with its upper 16 bits in a second code |
+
+`part` (`Whole`, `Low`, `High`) is for a code that holds two settings in its
+two bytes. `set` reads the value back after writing, so a change the
+monitor silently refuses shows as the old value. A setting with a warning
+is not read back.
+
+## Screen and keyboard
+
+A `Layout` is `{mode, main, second, size, place}` in words. `mode` is
+`off` (one picture), `pip` (a small second picture in a corner) or `pbp`
+(two side by side). `arrange` in `main.rs` handles `POST /api/layout`:
+
+1. read the current layout;
+2. if a keyboard port was asked and it differs from the current one, write
+   it and wait `Keyboard::settles()`;
+3. write the layout (`Screen::write`, which sends only what changed);
+4. wait, read back, and send the whole layout once more if the monitor
+   still has another mode or input.
+
+5. if the profile has `Sound`: when the request moved the keyboard, or
+   made another picture the only one, make the monitor play that
+   computer's input (`heard`, `sound_to`). With two pictures it is the
+   one whose computer got the keyboard. A change of size or corner leaves
+   the sound alone, so a choice made by hand in Settings survives it. A
+   sound that does not follow does not fail the request.
+
+`switch` does the same after its write.
+
+Steps 2 and 4 exist because of reports from the real monitor; see the
+Philips doc, "Commands after a KVM write".
+
+## Computers
+
+`computers.rs`. A computer is a name, the input of its picture and the USB
+port of its keyboard (or none). No two computers share an input. The list
+lives in `computers.json` in the configuration folder
+(`~/Library/Application Support/mando`, `~/.config/mando`,
+`%APPDATA%\mando`), or in the file named by `MANDO_COMPUTERS`. Without a
+file, the profile's `cabling` gives the defaults. Nothing of it goes to the
+monitor; it only lets `switch` and the page move the keyboard with a
+picture and show names.
+
+## Command line
+
+```
+mando status
+mando monitor
+mando list [group]
+mando get <setting>
+mando set <setting> <value> [--yes]
+mando kvm <auto|usb-c|usb-up>
+mando switch <input|computer>
+mando computers
+mando computer add <name> <input> <port|none>
+mando computer remove <name>
+mando serve [--bind host|lan|all] [--https] [--http-port N] [--https-port N]
+```
+
+The ports are the web's, 80 and 443, unless `--http-port` or
+`--https-port` name others (`--https-port` turns `--https` on). There is
+no `install` command: the scripts at the root do that.
+
+## HTTP API
+
+All JSON. A `POST` must carry the header `X-Mando` (any value) and, if it
+has an `Origin`, that origin must be the server's own.
+
+| Route | What |
+| --- | --- |
+| `GET /` | the page |
+| `GET /api/state` | `{"monitor": id, "kvm": port, "sound": input \| null, "layout": {mode, main, second, size, place} \| null}` |
+| `GET /api/profile` | `{id, name, screen: {inputs, modes, sizes, places} \| null, keyboard: {ports} \| null, sound: {sources} \| null}` |
+| `POST /api/layout` | any of `mode`, `main`, `second`, `size`, `place`, `keyboard` |
+| `GET /api/settings` | the whole table |
+| `GET /api/settings/<name>` | one value |
+| `POST /api/settings/<name>` | `{"value": "60"}`, plus `"confirmed": true` for a setting with a warning |
+| `POST /api/kvm` | `{"mode": "usb-c"}` |
+| `POST /api/switch` | `{"input": "<input or computer name>"}` |
+| `GET /api/computers` | `{computers: [{name, input, keyboard}], inputs, ports}` |
+| `POST /api/computers` | `{"computers": [...]}`: the whole list, checked, then kept |
+| `GET /api/dashboard` | `{"settings": [names]}`: the quick settings of the Screen view, in order |
+| `POST /api/dashboard` | `{"settings": [names]}`: the whole list; each must be a setting of this monitor; at most 24 |
+| `GET /icon.svg`, `/favicon.ico`, `/icon-192.png`, `/icon-512.png`, `/apple-touch-icon.png`, `/manifest.webmanifest` | the page as an app |
+| `GET /ca.crt` | with `--https` only: the certificate a device must trust |
+| `GET /usb` | an experiment; see the Philips doc |
+
+## Who may connect (`Door` in `main.rs`)
+
+`--bind` says whom the server is for:
+
+| `--bind` | Listens on | Admits callers | Names it answers to |
+| --- | --- | --- | --- |
+| `host` (default) | 127.0.0.1 | this computer | `localhost`, `127.0.0.1`, `[::1]` |
+| `lan` | every address | this computer and private addresses | those, any address in numbers, the computer's name, `mando.local` |
+| `all` | every address | anyone | the same as `lan` |
+
+There is **no password**: the owner chose that, knowing that with `lan`
+anyone on the network, and with `all` anyone who reaches the computer, can
+change every setting.
+
+macOS gives a port under 1024 without an administrator only to a server
+on every address. So for `host` with such a port the program listens on
+every address there and the door alone refuses the others (`listens_on`).
+
+What stops a web page elsewhere from driving the monitor through the
+browser of someone at home (DNS rebinding and cross-site requests):
+
+- the `Host` must be `localhost`, an address written as numbers, or this
+  computer's name with or without `.local`;
+- a `POST` needs the `X-Mando` header and a matching `Origin`.
+
+The port may be left out of `Host` when it is the scheme's own (80, 443).
+
+## The name `mando.local` (`mdns.rs`, not on Windows)
+
+With `--bind lan` or `all` the program answers multicast DNS questions for `mando.local`
+itself, with the address of this computer that faces the asker. So the
+page has the same address on every network, whatever the computer is
+called, and no name service has to be installed. It shares UDP port 5353
+with the system's own answerer (`socket2`, `SO_REUSEPORT`).
+
+It is deliberately minimal: it answers that one name (an A record, and an
+NSEC record saying there is no IPv6 address), and does not probe, announce
+or defend the name. Two computers that both serve beyond themselves on one
+network both answer; which one a device reaches is then not defined. The
+`Door` accepts `mando` and `mando.local` as names of the server, and the
+HTTPS certificate covers them.
+
+Verified with the system resolvers of macOS (the Mac resolving a board on
+the network, and itself). The direct reply to an asker that is not a
+multicast DNS program (a question from another port than 5353) got no
+answer in one try with a script and is not verified. A resolver keeps an
+answer for two minutes: after the server moves to another computer, the
+old address is used that long.
+
+## HTTPS (`tls.rs`, not on Windows)
+
+`serve --https` serves HTTPS on the HTTPS port and sends plain HTTP on to
+it. `front.rs` holds both ports. On the HTTPS port, a connection that
+starts with a TLS handshake is passed to the real server, which listens on
+a loopback port of its own. A plain HTTP request, on the HTTP port or on
+the HTTPS port, gets a `307` to the same name and path with `https://` and
+the HTTPS port, but only under a name the `Door` knows and only for the
+port it came to (no open redirect).
+Because the real server then sees every caller as loopback, `front.rs`
+applies `Door::admits` itself. The computer keeps a
+certificate authority of its own (`authority.crt`, `authority.key` with
+mode 0600) in the configuration folder, or in the folder named by
+`MANDO_TLS`. At each start it signs a certificate (800 days; Apple refuses
+more than 825) for `localhost`, the computer's name with and without
+`.local`, and every IPv4 address the system lists. A device trusts the
+authority once; the page explains how under Settings, "Install as an app".
+An address that changes needs a restart.
+
+Built with `tiny_http`'s `ssl-rustls` feature and `rcgen`. Both compile C
+code (`ring`), so they are target-gated out of the Windows build.
+
+## The page (`page.html`)
+
+One file: HTML, CSS and JavaScript, compiled into the binary. No build
+step, no framework.
+
+- **Screen view**: a drawing of the screen whose parts are the pictures.
+  Full, Split and Corner buttons; pictures and "Not on screen" cards are
+  dragged with pointer events (mouse or finger); a tap on a card then on a
+  picture places it; a tap on a picture moves the keyboard to its computer.
+  A picture is named by its computer first, the connector small under it.
+  One picture alone always takes the keyboard. A Reload button reads the
+  monitor again.
+- **Keyboard and sound on a picture**: the picture whose computer has the
+  keyboard wears an amber "Keyboard" pill and an amber band at its foot
+  (`.keyed`); the picture whose input the monitor plays wears a violet
+  "Sound" pill and band (`.heard`, from `sound` of the state). One picture
+  can wear both: two pills, two bands, the keyboard's lowest.
+- **Quick settings** (under the screen drawing): the settings the owner
+  chose, as tiles. "Add settings" / "Edit" opens a shelf with every other
+  setting, by group, with a search. A setting is dragged from the shelf to
+  its place, a tile is dragged to another place, or down to the shelf to
+  leave; a tap on a shelf setting adds it at the end, and each tile has
+  buttons to move earlier, later and off (the keyboard's way). While
+  editing, the tiles' controls are inert. A tile is a second `makeRow` of
+  the same setting (`tile` argument, ids `q-<name>`); the tile and its row
+  in Settings show each other's value. The list is kept by the server
+  (`dashboard.rs`, `dashboard.json` beside `computers.json`, or the file
+  named by `MANDO_DASHBOARD`), so every device has the same board.
+- **Settings view**: fixed groups "Computers" and "Install as an app",
+  then one group per `group` of the table, with a search.
+- It asks `GET /api/profile` first and draws only what the monitor can do.
+  A profile without `screen` gets the Settings view alone.
+- Labels and help texts are in the object `COPY`, keyed by setting name. A
+  setting with no entry shows under its table name.
+- Theme: every color is defined once with `light-dark()`; three buttons
+  (light, system, dark) set `data-theme` and keep it in `localStorage`.
+- It polls the state every 5 s and again when the tab becomes visible.
+
+## Installers
+
+`install.sh` (POSIX sh; macOS and Linux) and `install.ps1` (Windows) do the
+same steps: get the program, check the monitor answers, copy the program
+to the user's folder, create a service of the user, wait for the page to
+answer, print the addresses. `uninstall.sh` / `uninstall.ps1` undo it;
+`--all` / `-All` also removes the configuration folder.
+
+| System | Program | Service |
+| --- | --- | --- |
+| macOS | `~/.local/bin/mando` | LaunchAgent `~/Library/LaunchAgents/mando.plist`, log `~/Library/Logs/mando.log` |
+| Linux | `~/.local/bin/mando` | `~/.config/systemd/user/mando.service`; `loginctl enable-linger` so it starts at boot |
+| Windows | `%LOCALAPPDATA%\mando\mando.exe` | a value under the user's `Run` key (a Windows service has no screen session, and the monitor interface needs one) |
+
+Getting the program is one function in each script (`program_from_source`,
+`Get-ProgramFromSource`). Today it builds from source. The owner plans to
+replace it with a download of a GitHub release whose attestation is
+verified before anything is installed; there is no repository yet.

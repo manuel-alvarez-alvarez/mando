@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>USB test</title>
+<style>
+  body { margin: 0; background: #E6ECEE; color: #16262D; font: 17px/1.5 "Avenir Next","Segoe UI",system-ui,sans-serif; }
+  main { max-width: 36rem; margin: 0 auto; padding: 3rem 1.25rem; }
+  h1 { font-size: 1.8rem; font-weight: 600; margin: 0 0 .6rem; }
+  button { font: inherit; background: none; border: 1.5px solid #16262D; border-radius: 999px; padding: .5rem 1.1rem; cursor: pointer; margin-top: 1rem; }
+  pre { background: #F9FBFB; border: 1.5px solid #C3CFD3; border-radius: 10px; padding: 1rem; white-space: pre-wrap; min-height: 6rem; }
+</style>
+<main>
+  <h1>Ask the monitor over USB</h1>
+  <p>An experiment, for Chrome or Edge. It sends one read request for the KVM setting through the monitor's
+     USB-C controller, with the two USB messages that the Philips program uses, and shows the raw answer.
+     It changes no setting. The messages are read from that program's code and were never sent from here before.</p>
+  <p>Pick "USB Billboard Device" when the browser asks.</p>
+  <button id="ask">Ask the monitor</button>
+  <pre id="out"></pre>
+</main>
+<script>
+  const out = document.getElementById('out');
+  const log = (line) => { out.textContent += line + '\n'; };
+  const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+  document.getElementById('ask').onclick = async () => {
+    out.textContent = '';
+    try {
+      const device = await navigator.usb.requestDevice({ filters: [{ vendorId: 0x2109 }] });
+      log(`device ${device.productName} ${device.vendorId.toString(16)}:${device.productId.toString(16)}`);
+      await device.open();
+      // I2C address 6E, then the DDC read of the private setting E2 A0 15 (KVM).
+      const ask = new Uint8Array([0x6E, 0x51, 0x84, 0x01, 0xE2, 0xA0, 0x15, 0xED]);
+      const sent = await device.controlTransferOut({ requestType: 'vendor', recipient: 'device', request: 0xB2, value: 0, index: 0 }, ask);
+      log(`write: ${sent.status}, ${sent.bytesWritten} bytes`);
+      await new Promise((done) => setTimeout(done, 80));
+      const got = await device.controlTransferIn({ requestType: 'vendor', recipient: 'device', request: 0xA3, value: 0, index: 0x6F }, 11);
+      log(`read: ${got.status}`);
+      log(`answer: ${hex(new Uint8Array(got.data.buffer))}`);
+      log('expected, if this route works: 6E 88 02 00 E2 01 00 02 00 0x .. (x is 0 auto, 1 USB C, 2 USB up)');
+      await device.close();
+    } catch (error) { log('failed: ' + error.message); }
+  };
+</script>
+</html>

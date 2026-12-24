@@ -1,0 +1,98 @@
+//! The page over HTTPS, with no one else's help: this computer keeps a
+//! certificate authority of its own, and at each start signs a certificate
+//! for the names and the address it has then. A device that trusts the
+//! authority, once, trusts every such certificate; until then its browser warns.
+//!
+//! The authority's key never leaves this computer. Who has it can pass for
+//! any site to the devices that trust the authority: it is written for its
+//! owner alone.
+
+use std::io;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// Apple's devices refuse a certificate of a site that lasts longer than 825 days.
+const SITE_DAYS: u32 = 800;
+const AUTHORITY_DAYS: u32 = 3650;
+
+fn other(error: rcgen::Error) -> io::Error {
+    io::Error::other(format!("the certificate: {error}"))
+}
+
+/// `MANDO_TLS`, or the folder of the program in the user's configuration.
+fn folder() -> io::Result<PathBuf> {
+    let said = std::env::var_os("MANDO_TLS").filter(|value| !value.is_empty()).map(PathBuf::from);
+    said.or_else(crate::computers::folder).ok_or_else(|| io::Error::other("no folder of the user to keep the certificate in"))
+}
+
+fn named(name: &str) -> DistinguishedName {
+    let mut names = DistinguishedName::new();
+    names.push(DnType::CommonName, name);
+    names
+}
+
+/// The authority of this computer, as two PEM texts: its certificate, which
+/// any device may have, and its key. Made the first time it is asked for.
+fn authority(computer: &str) -> io::Result<(String, String)> {
+    let folder = folder()?;
+    let (certificate, key) = (folder.join("authority.crt"), folder.join("authority.key"));
+    if let (Ok(certificate), Ok(key)) = (std::fs::read_to_string(&certificate), std::fs::read_to_string(&key)) {
+        return Ok((certificate, key));
+    }
+    let pair = KeyPair::generate().map_err(other)?;
+    let mut params = CertificateParams::default();
+    params.distinguished_name = named(&format!("mando on {computer}"));
+    // It signs sites and nothing under it.
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let now = SystemTime::now();
+    params.not_before = (now - DAY).into();
+    params.not_after = (now + DAY * AUTHORITY_DAYS).into();
+    let made = (params.self_signed(&pair).map_err(other)?.pem(), pair.serialize_pem());
+    std::fs::create_dir_all(&folder)?;
+    {
+        use std::io::Write;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options.open(&key)?.write_all(made.1.as_bytes())?;
+    }
+    std::fs::write(&certificate, &made.0)?;
+    Ok(made)
+}
+
+/// What a server over HTTPS needs.
+pub struct Identity {
+    /// The certificate of the site and the authority's after it, as PEM.
+    pub chain: Vec<u8>,
+    /// The key of the site, as PEM. It lives as long as this run.
+    pub key: Vec<u8>,
+    /// The authority's certificate alone, as PEM: what a device is given to trust.
+    pub authority: String,
+}
+
+/// A certificate for these names and addresses, signed by this computer's authority.
+pub fn identity(computer: &str, names: Vec<String>) -> io::Result<Identity> {
+    let (authority, key) = authority(computer)?;
+    let issuer = Issuer::from_ca_cert_pem(&authority, KeyPair::from_pem(&key).map_err(other)?).map_err(other)?;
+    let pair = KeyPair::generate().map_err(other)?;
+    let mut params = CertificateParams::new(names).map_err(other)?;
+    params.distinguished_name = named(&format!("mando page on {computer}"));
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    params.use_authority_key_identifier_extension = true;
+    let now = SystemTime::now();
+    params.not_before = (now - DAY).into();
+    params.not_after = (now + DAY * SITE_DAYS).into();
+    let site = params.signed_by(&pair, &issuer).map_err(other)?.pem();
+    Ok(Identity { chain: format!("{site}{authority}").into_bytes(), key: pair.serialize_pem().into_bytes(), authority })
+}
+
+/// Where the authority's certificate is kept, to tell the owner.
+pub fn place() -> Option<PathBuf> {
+    folder().ok().map(|folder| folder.join("authority.crt"))
+}

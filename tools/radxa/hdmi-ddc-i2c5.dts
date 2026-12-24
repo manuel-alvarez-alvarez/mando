@@ -1,0 +1,30 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * The HDMI controller has an I2C master of its own for the DDC lines, and its
+ * driver refuses the DDC/CI address 0x37 (ENOTSUP): it can only read the EDID.
+ * The same two pins (GPIO4_C7, GPIO4_D0) can belong to the I2C controller 5
+ * instead, which sends anything. HDMI then reads its EDID through it.
+ */
+/ {
+	compatible = "rockchip,rk3566";
+
+	fragment@0 {
+		target = <&i2c5>;
+		__overlay__ {
+			status = "okay";
+			pinctrl-names = "default";
+			pinctrl-0 = <&i2c5m1_xfer>;
+			clock-frequency = <100000>;
+		};
+	};
+
+	fragment@1 {
+		target = <&hdmi>;
+		__overlay__ {
+			pinctrl-0 = <&hdmitxm0_cec>;
+			ddc-i2c-bus = <&i2c5>;
+		};
+	};
+};

@@ -1,0 +1,36 @@
+#!/bin/sh
+# Refuses a commit whose first line is not a Conventional Commit.
+# Turn it on once per clone: git config core.hooksPath .githooks
+# With a range instead of a file it checks commits: .githooks/commit-msg --range main..HEAD
+
+types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
+pattern="^($types)(\([a-z0-9-]+\))?!?: [^ ].*[^. ]$"
+
+check() {
+    case "$1" in
+        "Merge "* | "Revert \""* | "fixup! "* | "squash! "*) return 0 ;;
+    esac
+    if ! printf '%s\n' "$1" | grep -Eq "$pattern"; then
+        printf 'Not a Conventional Commit:\n  %s\n\n' "$1" >&2
+        printf 'Write it as  type(scope): what it does   (the scope is optional)\n' >&2
+        printf '  types: %s\n' "$(printf '%s' "$types" | tr '|' ' ')" >&2
+        printf '  for example: feat(page): add the sound pill to a picture\n' >&2
+        printf 'No full stop at the end. See CONTRIBUTING.md.\n' >&2
+        return 1
+    fi
+    if [ "${#1}" -gt 72 ]; then
+        printf 'The first line has %s characters; keep it to 72:\n  %s\n' "${#1}" "$1" >&2
+        return 1
+    fi
+}
+
+if [ "$1" = "--range" ]; then
+    failed=0
+    for commit in $(git rev-list --no-merges "$2"); do
+        check "$(git log -1 --format=%s "$commit")" || failed=1
+    done
+    exit "$failed"
+fi
+
+# The first line that is not a comment of git's.
+check "$(grep -v '^#' "$1" | head -n 1)"

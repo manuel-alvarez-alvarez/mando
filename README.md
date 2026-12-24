@@ -1,0 +1,120 @@
+# mando
+
+A remote control for your monitor, from any computer or phone at home.
+
+`mando` (Spanish for "remote control") decides which computer is on which
+part of the screen, moves the keyboard and USB devices with it, and reads
+and changes every other setting of the monitor. It is one small program
+with a command line and a web page.
+
+It supports the **Philips Evnia 49M2C8900**. The monitor is recognized by
+the model it reports; other monitors can be added
+(`docs/adding-a-monitor.md`).
+
+## Install
+
+The page, started with your session, for your user and with no
+administrator:
+
+```
+./install.sh                          # macOS and Linux; asks who may use the page
+./install.sh --bind lan --https       # for your network, at https://mando.local
+./uninstall.sh                        # --all also removes your computers list and the certificate
+```
+
+Windows (written, never run; no HTTPS there):
+
+```
+powershell -ExecutionPolicy Bypass -File install.ps1 [-Bind host|lan|all] [-HttpPort N]
+powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-All]
+```
+
+The scripts build the program from this source, so Rust is needed
+(https://rustup.rs).
+
+| Option | Meaning |
+| --- | --- |
+| `--bind host` | the page for this computer alone |
+| `--bind lan` | also for the devices of your local network |
+| `--bind all` | for every network this computer is on, and any caller |
+| `--https` | HTTPS with a certificate this computer makes; plain HTTP then leads to it |
+| `--http-port N` | in place of 80 |
+| `--https-port N` | in place of 443; turns `--https` on |
+
+The page uses the ports of the web, 80 and 443, so its address needs no
+port: `http://mando.local`, or `https://mando.local` with `--https`. The
+program answers for the name `mando.local` itself, whatever the computer
+is called.
+
+There is **no password**. With `lan`, anyone on your network can change
+the monitor; with `all`, anyone who reaches the computer, from the
+internet too if your router lets them in.
+
+With `--https`, each browser warns until its device trusts this computer's
+certificate, once. The page tells how under Settings, "Install as an app".
+
+On Linux a port under 1024 needs one command as administrator; the
+installer prints it, or choose other ports.
+
+## The page
+
+- **Screen**: Full, Split or Corner. Drag a computer onto any part of the
+  screen; tap a picture to send the keyboard to its computer. Where the
+  monitor can choose whose sound it plays, the sound goes with it.
+- **Quick settings**, under the screen: the settings you use most, as
+  tiles. Choose "Add settings", then drag a setting to its place; drag a
+  tile to move it, or back down to take it off. Every device shows the
+  same ones.
+- **Settings**: your computers (a name, the input of its picture, the USB
+  port of its keyboard), every setting of the monitor with a search, and
+  how to install the page as an app with its own icon.
+
+## The command line
+
+```
+mando status                  # the keyboard port, and how the screen is divided
+mando monitor                 # which monitor this is, and what it can do
+mando switch displayport      # that input alone (or a computer by its name), keyboard with it
+mando kvm auto|usb-c|usb-up   # where the keyboard goes
+mando list [group]            # every setting: its value and what it takes
+mando get brightness
+mando set brightness 60
+mando set input hdmi-1 --yes  # a setting with a warning needs --yes
+mando computers
+mando computer add Tower displayport usb-up
+mando computer remove Tower
+mando serve [--bind host|lan|all] [--https] [--http-port N] [--https-port N]
+```
+
+The monitor refuses some changes without an error, by its own rules (for
+example the brightness while an HDR picture mode is on). `set` answers
+with the value read back, so a refused change shows as the old value.
+
+## What it needs
+
+A live picture link from the computer that runs `mando` to the monitor:
+the control channel (DDC/CI) is inside the video cable. The monitor also
+listens on an input it is not showing, so a small always-on board on a
+spare HDMI input can serve the page for every device.
+
+| System | State |
+| --- | --- |
+| macOS, Apple silicon | works |
+| Linux | works on one board, a Radxa Zero 3W over HDMI (`docs/platforms.md`) |
+| Windows | compiles; never run |
+
+## More
+
+- `AGENTS.md`: the rules and the map of the project, for whoever works on
+  it (people and coding agents).
+- `docs/`: architecture, the protocol, the Philips monitor, platforms,
+  what was verified and what is open.
+- `tools/`: for examining a monitor before adding it.
+
+The program never updates firmware, and it sends the monitor only
+commands that the monitor lists and its maker's own program names.
+
+## License
+
+Apache License 2.0: see [`LICENSE`](LICENSE). To contribute, read
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
