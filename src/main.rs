@@ -266,6 +266,66 @@ fn forget_state() {
     *SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
+/// The pages that listen for the state: the open ends of their requests to
+/// `/api/events`. One thread reads the monitor for all of them (`watch`)
+/// and writes to each what changed, so a page does not ask again and again
+/// and ten pages cost the monitor what one does.
+static LISTENERS: Mutex<Vec<Box<dyn io::Write + Send>>> = Mutex::new(Vec::new());
+/// Set to wake the watcher before its time: a page came, or something changed.
+static NEWS: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
+/// How often the monitor is read while a page listens: a change made at the
+/// monitor itself, or by its own rules, shows within this.
+const EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn nudge() {
+    *NEWS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+    NEWS.1.notify_one();
+}
+
+/// One event of the stream: a line of JSON.
+fn event(value: &Value) -> String {
+    format!("data: {value}\n\n")
+}
+
+/// Takes the open end of a request as a listener. The answer is written
+/// here by hand, since it never ends: the web server's own answers are
+/// whole ones.
+fn listen(request: tiny_http::Request) {
+    let mut page = request.into_writer();
+    // `retry`: how soon a page that lost the stream asks for it again.
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nretry: 3000\n\n";
+    // What is known already, at once; the watcher sends what it reads after.
+    let known = recent_state().map(|recent| event(&recent)).unwrap_or_default();
+    if page.write_all(head.as_bytes()).and_then(|_| page.write_all(known.as_bytes())).and_then(|_| page.flush()).is_ok() {
+        LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(page);
+        nudge();
+    }
+}
+
+/// Reads the state while a page listens and tells every page: at once when
+/// woken, otherwise when it differs from what was told last. With no page
+/// listening the monitor is left alone.
+fn watch() {
+    let mut told = String::new();
+    loop {
+        let woken = {
+            let news = NEWS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mut news, _) = NEWS.1.wait_timeout_while(news, EVERY, |news| !*news).unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *news)
+        };
+        if LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty() {
+            told.clear();
+            continue;
+        }
+        let now = state(false).unwrap_or_else(|error| json!({ "error": error.to_string() })).to_string();
+        // A line that says nothing keeps the stream open, and finds the pages that left.
+        let line = if woken || now != told { format!("data: {now}\n\n") } else { ": nothing new\n\n".to_string() };
+        told = now;
+        let mut pages = LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        pages.retain_mut(|page| page.write_all(line.as_bytes()).and_then(|_| page.flush()).is_ok());
+    }
+}
+
 /// `fresh`: from the monitor, whatever was read a moment ago.
 fn state(fresh: bool) -> io::Result<Value> {
     if let Some(recent) = recent_state().filter(|_| !fresh) {
@@ -592,6 +652,8 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         (false, "/usb") => (200, "text/html; charset=utf-8", include_str!("usb.html").to_string()),
         (false, "/api/state") => said(state(false)),
         (false, "/api/state?fresh=1") => said(state(true)),
+        // Not answered here: `respond` keeps the request open as a listener.
+        (false, "/api/events") => (200, EVENTS, String::new()),
         (false, "/api/settings") => (200, json, table(profile()).to_string()),
         (false, path) if path.starts_with("/api/values?names=") => said(gets(&path["/api/values?names=".len()..])),
         (false, "/api/profile") => (200, json, describe(profile()).to_string()),
@@ -796,6 +858,7 @@ fn serve(options: Options) -> io::Result<()> {
     // time (`channel`), but the page, its files and what needs no monitor do
     // not wait behind a read of it: with one request at a time, every device
     // waited for the reads of all the others.
+    std::thread::spawn(watch);
     let server = std::sync::Arc::new(server);
     let workers: Vec<_> = (0..WORKERS)
         .map(|_| {
@@ -817,6 +880,9 @@ fn serve(options: Options) -> io::Result<()> {
 /// more than the devices of a home leaves some free for the rest.
 const WORKERS: usize = 8;
 
+/// The kind of the answer that is a stream of events.
+const EVENTS: &str = "text/event-stream";
+
 fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>) {
     {
         // A change makes what was read before it old, when it starts and when it ends.
@@ -827,6 +893,11 @@ fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>
         let (status, kind, body) = answer(&mut request, door);
         if changes {
             forget_state();
+            // The pages that listen are told what the change made of the monitor.
+            nudge();
+        }
+        if kind == EVENTS {
+            return listen(request);
         }
         // The icons and the manifest of the page as an app: files of the program, for whoever may ask the rest.
         let get = *request.method() == tiny_http::Method::Get && status == 404;

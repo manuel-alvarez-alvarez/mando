@@ -700,7 +700,13 @@
     if (!forced && (busy || hand)) return;
     try {
       // The pages share one read of a few seconds; the Reload button asks the monitor itself.
-      const now = await call(forced ? '/api/state?fresh=1' : '/api/state');
+      take(await call(forced ? '/api/state?fresh=1' : '/api/state'), forced);
+    } catch (error) { missed(); }
+  }
+
+  // An answer of the monitor about its state, asked for here or sent by the server.
+  function take(now, forced) {
+      if (now.error) throw new Error(now.error);
       // Another monitor than the page was drawn for: everything is asked again.
       if (monitor && now.monitor && now.monitor !== monitor.id) return location.reload();
       // An answer without the layout is half an answer: a read was missed. Unless this monitor has none to give.
@@ -710,13 +716,27 @@
       if (now.layout) showState(now);
       if (here !== true) { here = true; link(true); document.getElementById('away').hidden = true; document.getElementById('groups').inert = false; document.getElementById('tiles').inert = false; if (view === 'settings') arrange(); readTiles(); }
       misses = 0;
-    } catch (error) {
+  }
+  function missed() {
       // One missed answer happens; two in a row mean the monitor is gone.
       if (++misses < 2) { if (here === null) setTimeout(refresh, 700); return; }
       showAway();
       if (here !== false) { here = false; link(false); document.getElementById('away').hidden = false; document.getElementById('groups').inert = true; document.getElementById('tiles').inert = true; }
-    }
   }
+
+  // ---- The state as it changes. The server reads the monitor for every open page and sends what is
+  // new (also what another device changed), so this page does not ask again and again. The stream is
+  // open only while the page can be seen: with no page listening, the server leaves the monitor alone.
+  let events = null;
+  function listen() {
+    if (events || document.hidden || !window.EventSource) return;
+    events = new EventSource('/api/events');
+    events.onmessage = (event) => {
+      if (busy || hand || dialog.open) return;
+      try { take(JSON.parse(event.data)); } catch (error) { missed(); }
+    };
+  }
+  function hush() { if (events) { events.close(); events = null; } }
 
   // Asked for by hand: everything the Screen view shows is read again, whatever the page thinks is under way.
   document.getElementById('reload').onclick = async () => {
@@ -733,7 +753,7 @@
     if (here) { hint.textContent = 'Read from the monitor just now.'; setTimeout(() => { if (state && !busy) tell(); }, 2500); }
   };
   // Back to the page after a while elsewhere: what it shows may be old.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hush(); else { listen(); refresh(); } });
 
   // Sends a change of the layout or of the keyboard. The drawing shows it at once, and the monitor's answer after.
   async function change(wanted, saying, after) {
@@ -1298,7 +1318,9 @@
   call('/api/computers').then(showWiring).catch(() => {}).then(() => state && showState(state));
   call('/api/profile').then(useProfile).catch(() => {}).then(build).catch((error) => { document.getElementById('groups').textContent = 'The list of settings did not load: ' + error.message + '.'; })
     .then(refresh);
-  // The state again every few seconds, while someone can see it.
-  setInterval(() => { if (!document.hidden && !dialog.open) refresh(); }, 5000);
+  // The state comes by the stream. Without one (an old browser, or the stream is broken for now), the
+  // page asks every ten seconds, while someone can see it.
+  listen();
+  setInterval(() => { if (!document.hidden && !dialog.open && !(events && events.readyState === 1)) refresh(); }, 10000);
 </script>
 </html>
