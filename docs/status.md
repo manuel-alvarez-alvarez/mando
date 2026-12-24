@@ -42,6 +42,15 @@ temporary servers and a scratch home, reads only:
   let go after 10 seconds. A handshake sent a byte every 3 seconds was
   at first not let go (the review of the change found it); with the fix
   it is closed at 10 seconds, on a temporary server and in a unit test.
+- A caller that ends its TLS and sends 10,000 more bytes in the same
+  piece: at first it kept a thread at full work and its place among the
+  128 for ever (the review of the pull request found it). With the fix
+  the server was idle after 5 of them and answered the next request, on
+  a temporary server and in a unit test.
+- A caller that sends a request and ends its side at once, by the end of
+  TLS or of the connection: at first it got no answer (the same review).
+  With the fix the page came whole 10 times of 10 each way, on a
+  temporary server; the end of TLS also in a unit test.
 - `cargo audit`: no known flaw in the crates (three before, all from the
   TLS of `tiny_http`).
 

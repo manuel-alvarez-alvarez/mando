@@ -181,8 +181,10 @@ with a thread and a queue of 32 lines, so that a page that stops reading
 is let go and holds neither the other pages nor a change. With `--https`,
 128 connections at a time on the two ports together (`CALLERS` in
 `front.rs`), 10 seconds for the whole of a handshake or of the head of a
-plain request (`Until`: a byte now and then does not extend it), and 30
-seconds for an answer to be taken. After the handshake a caller may stay
+plain request (`Until`: a byte now and then does not extend it, and the
+wait for the first byte is part of it), and 30 seconds for an answer to be
+taken. A caller that ends its side after a request still gets the answer:
+only the way to the server is closed then. After the handshake a caller may stay
 silent without limit, as a page that listens does: 128 idle connections
 still keep everyone else out.
 
@@ -239,7 +241,7 @@ port it came to (no open redirect).
 Because the real server then sees every caller as loopback, `front.rs`
 applies `Door::admits` itself. The computer keeps a
 certificate authority of its own (`authority.crt`, `authority.key` with
-mode 0600) in the configuration folder, or in the folder named by
+mode 0600, forced at each start also on a key that was there) in the configuration folder, or in the folder named by
 `MANDO_TLS`. At each start it signs a certificate (800 days; Apple refuses
 more than 825) for `localhost`, the computer's name with and without
 `.local`, and every IPv4 address the system lists. A device trusts the

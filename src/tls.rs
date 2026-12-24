@@ -8,7 +8,7 @@
 //! owner alone.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -39,11 +39,13 @@ fn named(name: &str) -> DistinguishedName {
 
 /// The authority of this computer, as two PEM texts: its certificate, which
 /// any device may have, and its key. Made the first time it is asked for.
-fn authority(computer: &str) -> io::Result<(String, String)> {
-    let folder = folder()?;
+fn authority(folder: &Path, computer: &str) -> io::Result<(String, String)> {
     let (certificate, key) = (folder.join("authority.crt"), folder.join("authority.key"));
-    if let (Ok(certificate), Ok(key)) = (std::fs::read_to_string(&certificate), std::fs::read_to_string(&key)) {
-        return Ok((certificate, key));
+    if let (Ok(certificate), Ok(made)) = (std::fs::read_to_string(&certificate), std::fs::read_to_string(&key)) {
+        // A key from before the mode was forced, or copied here, may be readable by others.
+        #[cfg(unix)]
+        std::fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        return Ok((certificate, made));
     }
     let pair = KeyPair::generate().map_err(other)?;
     let mut params = CertificateParams::default();
@@ -55,7 +57,7 @@ fn authority(computer: &str) -> io::Result<(String, String)> {
     params.not_before = (now - DAY).into();
     params.not_after = (now + DAY * AUTHORITY_DAYS).into();
     let made = (params.self_signed(&pair).map_err(other)?.pem(), pair.serialize_pem());
-    std::fs::create_dir_all(&folder)?;
+    std::fs::create_dir_all(folder)?;
     {
         use std::io::Write;
         let mut options = std::fs::OpenOptions::new();
@@ -83,7 +85,7 @@ pub struct Identity {
 
 /// A certificate for these names and addresses, signed by this computer's authority.
 pub fn identity(computer: &str, names: Vec<String>) -> io::Result<Identity> {
-    let (authority, key) = authority(computer)?;
+    let (authority, key) = authority(&folder()?, computer)?;
     let issuer = Issuer::from_ca_cert_pem(&authority, KeyPair::from_pem(&key).map_err(other)?).map_err(other)?;
     let pair = KeyPair::generate().map_err(other)?;
     let mut params = CertificateParams::new(names).map_err(other)?;
@@ -114,4 +116,25 @@ pub fn identity(computer: &str, names: Vec<String>) -> io::Result<Identity> {
 /// Where the authority's certificate is kept, to tell the owner.
 pub fn place() -> Option<PathBuf> {
     folder().ok().map(|folder| folder.join("authority.crt"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_key_of_the_authority_is_the_owners_alone_also_when_it_was_there() {
+        let folder = std::env::temp_dir().join(format!("mando-authority-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let made = authority(&folder, "here").unwrap();
+        let key = folder.join("authority.key");
+        let mode = || std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&key, PermissionsExt::from_mode(0o644)).unwrap();
+        // The second time nothing is made: the same pair, and the mode put right.
+        assert_eq!(authority(&folder, "here").unwrap(), made);
+        assert_eq!(mode(), 0o600);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
