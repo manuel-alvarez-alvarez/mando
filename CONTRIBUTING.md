@@ -88,6 +88,15 @@ GitHub checks every pull request, and `main` again after the merge: the
 tests on macOS, Linux and Windows, the scripts, and a build for all five
 targets. It refuses a title that is not a Conventional Commit.
 
+## Updates of dependencies
+
+Dependabot opens pull requests on Mondays: one for the small updates of
+the crates, one for the actions of the workflows, and one for each new
+major version of a crate. They go through the same checks as any other.
+Read what changed in the dependency before merging: a crate becomes part
+of a program that talks to people's monitors, and an action runs with
+the rights of its workflow.
+
 ## Releases
 
 Nobody tags or uploads by hand. After each merge, release-please updates

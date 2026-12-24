@@ -50,6 +50,7 @@ install.ps1, uninstall.ps1  Windows: the same (never run)
 .github/workflows/test.yml      tests, script checks and (pull requests) a build of every target
 .github/workflows/release.yml   on main only: release-please, and the release's files
 .github/workflows/build.yml     the build of every target, called by the two above
+.github/dependabot.yml          weekly pull requests for newer crates and actions
 release-please-config.json, .release-please-manifest.json   its settings and the last version
 src/
   main.rs                 command line, HTTP server, routes, who may connect
