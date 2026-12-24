@@ -28,4 +28,4 @@ libc = "0.2"
 # send the KVM command on Windows.
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 # The standard monitor interface of Windows, for the input.
-windows-sys = { version = "0.59", features = ["Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Devices_Display", "Win32_Graphics_Gdi", "Win32_Foundation"] }
