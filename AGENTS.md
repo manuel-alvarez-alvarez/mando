@@ -91,7 +91,7 @@ tools/
 
 ```
 cargo build --release              # the program: target/release/mando
-cargo test                         # 31 tests, no monitor needed
+cargo test                         # 32 tests, no monitor needed
 PATH=$HOME/.cargo/bin:$PATH cargo check --target x86_64-pc-windows-gnu
                                    # Windows compiles (rustup's cargo has the target)
 shellcheck install.sh uninstall.sh

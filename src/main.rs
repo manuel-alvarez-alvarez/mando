@@ -251,21 +251,6 @@ fn shown(link: &mut dyn Link, profile: &Profile) -> Value {
     json!({ "monitor": profile.id, "kvm": kvm, "sound": sound, "layout": layout })
 }
 
-/// What was read last for `state`, and when. Every open page asks every few
-/// seconds, and one answer costs the monitor most of a second: the pages
-/// share it. A request that changes anything forgets it (`forget_state`).
-static SHOWN: Mutex<Option<(std::time::Instant, Value)>> = Mutex::new(None);
-const FRESH: std::time::Duration = std::time::Duration::from_secs(3);
-
-fn recent_state() -> Option<Value> {
-    let shown = SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    shown.as_ref().filter(|(at, _)| at.elapsed() < FRESH).map(|(_, value)| value.clone())
-}
-
-fn forget_state() {
-    *SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-}
-
 /// The pages that listen for the state: the open ends of their requests to
 /// `/api/events`. One thread reads the monitor for all of them (`watch`)
 /// and writes to each what changed, so a page does not ask again and again
@@ -282,9 +267,18 @@ fn nudge() {
     NEWS.1.notify_one();
 }
 
-/// One event of the stream: a line of JSON.
-fn event(value: &Value) -> String {
-    format!("data: {value}\n\n")
+/// The event for a setting that a page changed: what the monitor answered,
+/// and the page that asked (`by`), which knows it already.
+fn changed(answer: &Value, by: &str) -> String {
+    let mut told = answer.clone();
+    told["by"] = json!(by);
+    format!("event: setting\ndata: {told}\n\n")
+}
+
+/// Writes a line to every page that listens, and lets go of those that left.
+fn tell(line: &str) {
+    let mut pages = LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    pages.retain_mut(|page| page.write_all(line.as_bytes()).and_then(|_| page.flush()).is_ok());
 }
 
 /// Takes the open end of a request as a listener. The answer is written
@@ -294,9 +288,8 @@ fn listen(request: tiny_http::Request) {
     let mut page = request.into_writer();
     // `retry`: how soon a page that lost the stream asks for it again.
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nretry: 3000\n\n";
-    // What is known already, at once; the watcher sends what it reads after.
-    let known = recent_state().map(|recent| event(&recent)).unwrap_or_default();
-    if page.write_all(head.as_bytes()).and_then(|_| page.write_all(known.as_bytes())).and_then(|_| page.flush()).is_ok() {
+    // The watcher, woken, reads the state and sends it to this page with the others.
+    if page.write_all(head.as_bytes()).and_then(|_| page.flush()).is_ok() {
         LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(page);
         nudge();
     }
@@ -317,32 +310,18 @@ fn watch() {
             told.clear();
             continue;
         }
-        let now = state(false).unwrap_or_else(|error| json!({ "error": error.to_string() })).to_string();
+        let now = state().unwrap_or_else(|error| json!({ "error": error.to_string() })).to_string();
         // A line that says nothing keeps the stream open, and finds the pages that left.
         let line = if woken || now != told { format!("data: {now}\n\n") } else { ": nothing new\n\n".to_string() };
         told = now;
-        let mut pages = LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        pages.retain_mut(|page| page.write_all(line.as_bytes()).and_then(|_| page.flush()).is_ok());
+        tell(&line);
     }
 }
 
-/// `fresh`: from the monitor, whatever was read a moment ago.
-fn state(fresh: bool) -> io::Result<Value> {
-    if let Some(recent) = recent_state().filter(|_| !fresh) {
-        return Ok(recent);
-    }
+fn state() -> io::Result<Value> {
     let _one = channel();
-    // Another caller may have read it while this one waited for the channel.
-    if let Some(recent) = recent_state().filter(|_| !fresh) {
-        return Ok(recent);
-    }
     let (mut link, profile) = open()?;
-    let value = shown(link.as_mut(), profile);
-    // Only what the monitor answered is worth keeping.
-    if !value["layout"].is_null() {
-        *SHOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((std::time::Instant::now(), value.clone()));
-    }
-    Ok(value)
+    Ok(shown(link.as_mut(), profile))
 }
 
 /// What the page needs to know of the monitor before it draws: what it is,
@@ -650,8 +629,7 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         (false, "/") => (200, "text/html; charset=utf-8", include_str!("page.html").to_string()),
         // An experiment: one read through the USB-C controller of the monitor.
         (false, "/usb") => (200, "text/html; charset=utf-8", include_str!("usb.html").to_string()),
-        (false, "/api/state") => said(state(false)),
-        (false, "/api/state?fresh=1") => said(state(true)),
+        (false, "/api/state") => said(state()),
         // Not answered here: `respond` keeps the request open as a listener.
         (false, "/api/events") => (200, EVENTS, String::new()),
         (false, "/api/settings") => (200, json, table(profile()).to_string()),
@@ -662,7 +640,7 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
             None => fail(400, "the body needs what to change: mode, main, second, size, place, keyboard".into()),
         },
         (true, "/api/kvm") => match field(&body(request), "mode") {
-            Some(mode) => said(set(KVM, &mode, false).and_then(|_| state(true))),
+            Some(mode) => said(set(KVM, &mode, false).and_then(|_| state())),
             None => fail(400, "the body needs a mode".into()),
         },
         (true, "/api/switch") => match field(&body(request), "input") {
@@ -695,8 +673,10 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         (true, path) if path.starts_with("/api/settings/") => {
             let body = body(request);
             let confirmed = body.as_ref().and_then(|body| body.get("confirmed")).and_then(Value::as_bool) == Some(true);
+            // The other pages show the same setting: they are told what it is now.
+            let by = header(request, "X-Mando").unwrap_or_default().to_string();
             match field(&body, "value") {
-                Some(value) => said(set(&path["/api/settings/".len()..], &value, confirmed)),
+                Some(value) => said(set(&path["/api/settings/".len()..], &value, confirmed).inspect(|answer| tell(&changed(answer, &by)))),
                 None => fail(400, "the body needs a value, as text".into()),
             }
         }
@@ -885,14 +865,8 @@ const EVENTS: &str = "text/event-stream";
 
 fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>) {
     {
-        // A change makes what was read before it old, when it starts and when it ends.
-        let changes = *request.method() == tiny_http::Method::Post;
-        if changes {
-            forget_state();
-        }
         let (status, kind, body) = answer(&mut request, door);
-        if changes {
-            forget_state();
+        if *request.method() == tiny_http::Method::Post {
             // The pages that listen are told what the change made of the monitor.
             nudge();
         }
@@ -938,13 +912,13 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let show = |value: Value| println!("{value}");
     let result = match args.as_slice() {
-        ["status"] => state(true).map(show),
+        ["status"] => state().map(show),
         ["list"] => list(None),
         ["list", group] => list(Some(group)),
         ["get", name] => get(name).map(show),
         ["set", name, value] => set(name, value, false).map(show),
         ["set", name, value, "--yes"] => set(name, value, true).map(show),
-        ["kvm", mode] => set(KVM, mode, false).and_then(|_| state(true)).map(show),
+        ["kvm", mode] => set(KVM, mode, false).and_then(|_| state()).map(show),
         ["switch", input] => switch(input),
         ["computers"] => Ok(show(computers::report(&computers::load(computers::file().as_ref(), profile()), profile()))),
         ["monitor"] => Ok(show(describe(profile()))),
@@ -1024,6 +998,18 @@ mod tests {
         assert_eq!(monitor.1, [5]);
         sound_to(&mut monitor, profile, "no-such-input");
         assert_eq!(monitor.1, [5]);
+    }
+
+    #[test]
+    fn a_changed_setting_is_told_as_an_event_of_its_own() {
+        let line = super::changed(&serde_json::json!({ "name": "volume", "value": "30", "min": 0, "max": 100 }), "page-7");
+        let (kind, rest) = line.split_once('\n').unwrap();
+        assert_eq!(kind, "event: setting");
+        // One line of data, then the empty line that ends an event.
+        let data = rest.strip_prefix("data: ").and_then(|rest| rest.strip_suffix("\n\n")).unwrap();
+        assert!(!data.contains('\n'));
+        let told: serde_json::Value = serde_json::from_str(data).unwrap();
+        assert_eq!(told, serde_json::json!({ "name": "volume", "value": "30", "min": 0, "max": 100, "by": "page-7" }));
     }
 
     #[test]

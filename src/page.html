@@ -471,9 +471,12 @@
   const sentence = (text) => text[0].toUpperCase() + text.slice(1) + '.';
   const element = (tag, props, ...children) => { const made = Object.assign(document.createElement(tag), props); made.append(...children.filter(Boolean)); return made; };
 
+  // A name for this page, sent with every change: the server tells all pages what changed and who did it.
+  const ME = 'page-' + Math.random().toString(36).slice(2, 10);
+
   async function call(path, body) {
     const response = await fetch(path, body && {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mando': '1' }, body: JSON.stringify(body) });
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mando': ME }, body: JSON.stringify(body) });
     const answer = await response.json();
     if (!response.ok) throw new Error(answer.error);
     return answer;
@@ -699,8 +702,7 @@
   async function refresh(forced) {
     if (!forced && (busy || hand)) return;
     try {
-      // The pages share one read of a few seconds; the Reload button asks the monitor itself.
-      take(await call(forced ? '/api/state?fresh=1' : '/api/state'), forced);
+      take(await call('/api/state'), forced);
     } catch (error) { missed(); }
   }
 
@@ -735,8 +737,18 @@
       if (busy || hand || dialog.open) return;
       try { take(JSON.parse(event.data)); } catch (error) { missed(); }
     };
+    events.addEventListener('setting', told);
   }
   function hush() { if (events) { events.close(); events = null; } }
+  // A setting that another page changed: its row and its tile here show the new value.
+  function told(event) {
+    let news; try { news = JSON.parse(event.data); } catch (error) { return; }
+    if (news.by === ME) return;
+    const row = rows.get(news.name);
+    if (row && row.show && !row.busy && news.value !== undefined) row.got(news);
+    // What that setting changes besides itself is read again, as after a change made here.
+    if (TOUCHES[news.name]) forget(TOUCHES[news.name], news.name);
+  }
 
   // Asked for by hand: everything the Screen view shows is read again, whatever the page thinks is under way.
   document.getElementById('reload').onclick = async () => {
