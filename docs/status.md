@@ -51,21 +51,24 @@ temporary servers and a scratch home, reads only:
   TLS or of the connection: at first it got no answer (the same review).
   With the fix the page came whole 10 times of 10 each way, on a
   temporary server; the end of TLS also in a unit test.
-- Only `GET` and `POST` are answered (`405` for `OPTIONS`, `HEAD`, `PUT`,
-  `DELETE`), a refused `POST` no longer wakes the watcher, and a `POST`
-  with an oversized `Content-Length` is refused at once without waiting
-  for its body (unit tests and live scratch server on macOS, plain HTTP
-  and HTTPS).
-- Idle connections and stalled request bodies are let go after 60 seconds
-  of silence on both sides (`IDLE`), while open event streams stay open
-  as the server writes every 10 seconds; plain HTTP on macOS and Linux
-  goes through `front.rs` too, gaining the same connection cap, first-head
-  timeout, write timeout and idle timeout (unit tests and live scratch
-  server on macOS).
+- Only `GET` and `POST` are answered (`405` with `Allow: GET, POST` for
+  `OPTIONS`, `HEAD`, `PUT`, `DELETE`), and a refused `4xx` `POST` no
+  longer wakes the watcher while a `5xx` partial write still does (unit
+  tests and live scratch server on macOS, plain HTTP and HTTPS).
+- On macOS and Linux, `front.rs` stands in front of both plain HTTP and
+  `--https`, buffering each complete request (head up to 16 KiB, else
+  `431`; body up to 16 KiB, else `413`; `411` for `Transfer-Encoding`;
+  `400` for invalid/conflicting `Content-Length`) within a 10-second whole
+  limit per request before forwarding to `tiny_http`, and dropping
+  connections after 60 seconds of silence between requests (`IDLE`) while
+  open event streams stay open via 10-second server writes (unit tests and
+  live scratch server on macOS, including `Content-Length` over
+  `isize::MAX` and dripped bodies/second heads).
 - Config folders created by the program are mode 0700 and `computers.json`
-  / `dashboard.json` are written atomically with mode 0600 (unit test on
-  macOS). `install.sh` and `install.ps1` validate `MANDO_REPO` and escape
-  the installed path in their service/Run entries (`install.sh` run in a
+  / `dashboard.json` are written atomically with mode 0600 under a
+  process lock, following an existing symlink (unit tests on macOS).
+  `install.sh` and `install.ps1` validate `MANDO_REPO` and escape the
+  installed path in their service/Run entries (`install.sh` run in a
   sandbox on macOS; `install.ps1` parsed/checked only, never run).
 - `cargo audit`: no known flaw in the crates (three before, all from the
   TLS of `tiny_http`).
@@ -79,12 +82,24 @@ asker beyond the local network, which was never verified before either;
 
 Left as it is, for the owner to weigh:
 
+- An admitted caller can still occupy up to 128 `CALLERS` slots on macOS
+  and Linux by keeping connections active (sending a valid request before
+  the 60-second `IDLE` limit or opening event streams).
 - On a multi-user Linux host, the inner `tiny_http` loopback port behind
-  `front.rs` is still reachable by other local users on `127.0.0.1`, and
-  `tiny_http 0.12`'s `EqualReader::drop` allocates `Content-Length` bytes
-  when dropping a request whose body (>1 KiB) was not read.
-- On Windows (where `front.rs` is not compiled), plain HTTP still runs
-  directly on `tiny_http` without connection caps or idle timeouts.
+  `front.rs` is still reachable directly by other local users on
+  `127.0.0.1`, bypassing `front.rs`.
+- On Windows (where `front.rs` is not compiled, never run) and on the
+  inner loopback port on multi-user Linux, `tiny_http 0.12` runs directly
+  without connection caps, timeouts or a `Content-Length` limit. *Read*
+  from `tiny_http 0.12.0` (`util/equal_reader.rs:62`, not run): when
+  dropping any request whose stated `Content-Length` is over 1 KiB and
+  unread (also a `GET` or a refused `403`/`405`), `EqualReader::drop`
+  allocates `vec![0; remaining_to_read]` and reads until EOF in the worker
+  thread—a value over `isize::MAX` panics the worker (8 such requests end
+  all workers and `serve` exits with status 0, which systemd's
+  `Restart=on-failure` does not restart), and a large value under
+  `isize::MAX` can abort the process on OOM. `front.rs` blocks this for
+  every network caller on macOS and Linux.
 
 - No password with `--bind lan` and `all` (question 5 below): whoever is
   admitted can change every setting, `factory-reset` included.

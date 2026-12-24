@@ -962,10 +962,18 @@ const WORKERS: usize = 8;
 /// The kind of the answer that is a stream of events.
 const EVENTS: &str = "text/event-stream";
 
+/// Whether an answered request may have changed the monitor, so the watcher
+/// should read it at once: any `POST` that succeeded or failed at the monitor
+/// (e.g. a multi-command write that stopped half way with `503`), never a
+/// refused `4xx`.
+fn wakes_watcher(method: &tiny_http::Method, status: u16) -> bool {
+    *method == tiny_http::Method::Post && (status < 400 || status >= 500)
+}
+
 fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>) {
     {
         let (status, kind, body) = answer(&mut request, door);
-        if *request.method() == tiny_http::Method::Post && status < 400 {
+        if wakes_watcher(request.method(), status) {
             // The pages that listen are told what the change made of the monitor.
             nudge();
         }
@@ -981,7 +989,11 @@ fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>
             (None, Some(authority)) => (200, "application/x-x509-ca-cert", authority.as_bytes().to_vec()),
             (None, None) => (status, kind, body.into_bytes()),
         };
-        let _ = request.respond(guarded(tiny_http::Response::from_data(body).with_status_code(status), kind));
+        let mut response = guarded(tiny_http::Response::from_data(body).with_status_code(status), kind);
+        if status == 405 {
+            response = response.with_header(tiny_http::Header::from_bytes("Allow", "GET, POST").expect("a fixed header"));
+        }
+        let _ = request.respond(response);
     }
 }
 
@@ -1182,6 +1194,7 @@ mod tests {
             let raw = format!("{method} / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\n");
             let reply = asked(raw.as_bytes());
             assert!(reply.starts_with("HTTP/1.1 405 "), "{method}: {reply}");
+            assert!(reply.contains("Allow: GET, POST\r\n"), "{method}: {reply}");
         }
     }
 
@@ -1191,6 +1204,15 @@ mod tests {
         let reply = asked(b"POST /api/kvm HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\n");
         assert!(reply.starts_with("HTTP/1.1 403 "), "{reply}");
         assert!(!*super::NEWS.0.lock().unwrap());
+    }
+
+    #[test]
+    fn a_post_that_fails_at_the_monitor_still_wakes_the_watcher() {
+        assert!(!super::wakes_watcher(&tiny_http::Method::Get, 200));
+        assert!(!super::wakes_watcher(&tiny_http::Method::Post, 400));
+        assert!(!super::wakes_watcher(&tiny_http::Method::Post, 403));
+        assert!(super::wakes_watcher(&tiny_http::Method::Post, 200));
+        assert!(super::wakes_watcher(&tiny_http::Method::Post, 503));
     }
 
     #[test]

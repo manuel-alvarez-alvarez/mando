@@ -33,13 +33,19 @@ const CALLERS: usize = 128;
 static HELD: AtomicUsize = AtomicUsize::new(0);
 
 /// How long a caller may take to say its first words (the handshake of TLS,
-/// or the head of a plain request), how long it may leave an answer unread,
-/// and how long a connection may stay silent on both sides before it is let
-/// go. An open stream of events hears from the server every 10 seconds, so
-/// it stays open while idle connections and stalled request bodies end.
+/// or a whole request's head and body), how long it may leave an answer
+/// unread, and how long a connection may stay silent on both sides between
+/// requests before it is let go. An open stream of events hears from the
+/// server every 10 seconds, so it stays open while idle connections end.
 const PATIENCE: Duration = Duration::from_secs(10);
 const STALLED: Duration = Duration::from_secs(30);
 const IDLE: Duration = Duration::from_secs(60);
+
+/// Largest request head and body admitted to the server behind: covers every
+/// route of this program (up to 16 KiB for lists) and keeps oversized or
+/// `tiny_http`-panicking `Content-Length` values from ever reaching it.
+const MAX_HEAD: usize = 16 * 1024;
+const MAX_BODY: usize = 16 * 1024;
 
 /// When bytes last moved either way on a connection, from a fixed start.
 struct Heard(Instant, AtomicU64);
@@ -112,10 +118,10 @@ fn one(caller: TcpStream, came_to: u16, mode: Mode, door: &Door, held: Held) -> 
     }
     // The first byte of a TLS handshake.
     match (first[0] == 0x16, mode) {
-        (true, Mode::Tls(inner, config)) => pass(caller, inner, config, limit, IDLE, held),
+        (true, Mode::Tls(inner, config)) => pass(caller, inner, config, limit, PATIENCE, IDLE, held),
         (true, Mode::Redirect | Mode::Plain(_)) => Ok(()),
         (false, Mode::Tls(_, _) | Mode::Redirect) => redirect(caller, came_to, door, limit),
-        (false, Mode::Plain(inner)) => pass_plain(caller, inner, limit, IDLE, held),
+        (false, Mode::Plain(inner)) => pass_plain(caller, inner, limit, PATIENCE, IDLE, held),
     }
 }
 
@@ -162,9 +168,9 @@ fn greet(tls: &mut ServerConnection, caller: &TcpStream, limit: Instant) -> io::
     Ok(())
 }
 
-/// Reads from `caller`, giving up only once both sides have been silent for
-/// `idle`. While the server keeps answering (as on `/api/events`), the wait
-/// continues.
+/// Reads from `caller`, giving up once both sides have been quiet for `idle`.
+/// Does not reset `heard` itself: only a complete forwarded request or a
+/// server write resets it, so dripping partial bytes cannot extend silence.
 fn read_idle(mut caller: &TcpStream, piece: &mut [u8], heard: &Heard, idle: Duration) -> io::Result<usize> {
     loop {
         let spent = heard.since();
@@ -173,15 +179,227 @@ fn read_idle(mut caller: &TcpStream, piece: &mut [u8], heard: &Heard, idle: Dura
         }
         caller.set_read_timeout(Some(idle - spent))?;
         match caller.read(piece) {
-            Ok(length) => {
-                if length > 0 {
-                    heard.touch();
-                }
-                return Ok(length);
-            }
+            Ok(length) => return Ok(length),
             Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
             Err(error) => return Err(error),
         }
+    }
+}
+
+/// Inspects a complete HTTP request head (ending in `\r\n\r\n`) before it
+/// reaches `tiny_http`: rejects `Transfer-Encoding` (`411`), invalid or
+/// conflicting `Content-Length` (`400`), and any `Content-Length` over
+/// `MAX_BODY` (`413`).
+fn body_length(head: &[u8]) -> Result<usize, &'static str> {
+    let text = String::from_utf8_lossy(head);
+    let mut length: Option<usize> = None;
+    for line in text.split('\n').skip(1) {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            break;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Err("400 Bad Request");
+        };
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            return Err("411 Length Required");
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            for part in value.split(',') {
+                let digits = part.trim();
+                if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("400 Bad Request");
+                }
+                let parsed = match digits.parse::<usize>() {
+                    Ok(parsed) if parsed <= MAX_BODY => parsed,
+                    _ => return Err("413 Content Too Large"),
+                };
+                if length.is_some_and(|prev| prev != parsed) {
+                    return Err("400 Bad Request");
+                }
+                length = Some(parsed);
+            }
+        }
+    }
+    Ok(length.unwrap_or(0))
+}
+
+fn head_end(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(4).position(|end| end == b"\r\n\r\n").map(|at| at + 4)
+}
+
+fn short_reply(status: &str) -> String {
+    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+/// Source of clear HTTP bytes from a caller (plain TCP or decrypted TLS) and
+/// sink for an early refusal sent directly by `front`.
+trait Caller {
+    /// Appends more clear bytes into `out` (blocking until at least one byte
+    /// arrives or the peer closes), bounded by `deadline` when inside a
+    /// request or `idle` between requests. Returns `Ok(true)` when the peer
+    /// closed its side.
+    fn more(&mut self, deadline: Option<Instant>, out: &mut Vec<u8>) -> io::Result<bool>;
+    fn refuse(&mut self, status: &str);
+}
+
+/// Reads complete HTTP requests from `caller`—each head <= `MAX_HEAD`, each
+/// body <= `MAX_BODY`, and each whole request finished within `patience`—and
+/// forwards each complete request to `server`. Because `server` receives a
+/// request only once its whole body is already here, `tiny_http`'s workers
+/// never block on a slow caller and never see an oversized `Content-Length`.
+fn forward_requests(
+    caller: &mut impl Caller,
+    mut server: &TcpStream,
+    heard: &Heard,
+    first_limit: Option<Instant>,
+    patience: Duration,
+) -> io::Result<()> {
+    let mut buf = Vec::new();
+    let mut closed = false;
+    let mut first = first_limit;
+    loop {
+        // Wait for the first byte of the next request: bounded by `first_limit`
+        // for an initial plain request, or `idle` between requests.
+        while buf.is_empty() {
+            if closed {
+                return Ok(());
+            }
+            closed = caller.more(first, &mut buf)?;
+        }
+        // Once the first byte of a request is here, its whole head and body
+        // share one deadline.
+        let req_limit = first.take().unwrap_or_else(|| Instant::now() + patience);
+        let head_len = loop {
+            if let Some(end) = head_end(&buf) {
+                if end > MAX_HEAD {
+                    caller.refuse("431 Request Header Fields Too Large");
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                break end;
+            }
+            if buf.len() >= MAX_HEAD {
+                caller.refuse("431 Request Header Fields Too Large");
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            if closed {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            closed = caller.more(Some(req_limit), &mut buf)?;
+        };
+        let body_len = match body_length(&buf[..head_len]) {
+            Ok(length) => length,
+            Err(status) => {
+                caller.refuse(status);
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        };
+        let need = head_len + body_len;
+        while buf.len() < need {
+            if closed {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            closed = caller.more(Some(req_limit), &mut buf)?;
+        }
+        server.write_all(&buf[..need])?;
+        buf.drain(..need);
+        heard.touch();
+    }
+}
+
+struct TlsCaller<'a> {
+    caller: &'a TcpStream,
+    tls: &'a Mutex<ServerConnection>,
+    heard: &'a Heard,
+    idle: Duration,
+    /// The handshake may have pulled the first request in with its last words.
+    initial: bool,
+}
+
+impl TlsCaller<'_> {
+    fn drain(&mut self, piece: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
+        let mut tls = self.tls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut rest = piece;
+        loop {
+            let state = tls.process_new_packets().map_err(io::Error::other)?;
+            let mut clear = vec![0u8; state.plaintext_bytes_to_read()];
+            tls.reader().read_exact(&mut clear)?;
+            out.extend(clear);
+            // After its end the TLS takes nothing more in: what came
+            // behind it is left, not offered again and again.
+            if rest.is_empty() || state.peer_has_closed() {
+                // What the TLS itself has to say back: an alert, new keys.
+                flush(&mut tls, self.caller)?;
+                return Ok(state.peer_has_closed());
+            }
+            // Nothing taken is nothing that another turn would take.
+            if tls.read_tls(&mut rest)? == 0 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+    }
+}
+
+impl Caller for TlsCaller<'_> {
+    fn more(&mut self, deadline: Option<Instant>, out: &mut Vec<u8>) -> io::Result<bool> {
+        let before = out.len();
+        if self.initial {
+            self.initial = false;
+            let closed = self.drain(&[], out)?;
+            if out.len() > before || closed {
+                return Ok(closed);
+            }
+        }
+        let mut piece = [0u8; 16 * 1024];
+        loop {
+            let length = match deadline {
+                Some(limit) => Until(self.caller, limit).read(&mut piece)?,
+                None => read_idle(self.caller, &mut piece, self.heard, self.idle)?,
+            };
+            if length == 0 {
+                return Ok(true);
+            }
+            let closed = self.drain(&piece[..length], out)?;
+            if out.len() > before || closed {
+                return Ok(closed);
+            }
+        }
+    }
+
+    fn refuse(&mut self, status: &str) {
+        let reply = short_reply(status);
+        let mut tls = self.tls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = tls.writer().write_all(reply.as_bytes());
+        let _ = flush(&mut tls, self.caller);
+    }
+}
+
+struct PlainCaller<'a> {
+    caller: &'a TcpStream,
+    writing: &'a Mutex<()>,
+    heard: &'a Heard,
+    idle: Duration,
+}
+
+impl Caller for PlainCaller<'_> {
+    fn more(&mut self, deadline: Option<Instant>, out: &mut Vec<u8>) -> io::Result<bool> {
+        let mut piece = [0u8; 16 * 1024];
+        let length = match deadline {
+            Some(limit) => Until(self.caller, limit).read(&mut piece)?,
+            None => read_idle(self.caller, &mut piece, self.heard, self.idle)?,
+        };
+        if length == 0 {
+            return Ok(true);
+        }
+        out.extend_from_slice(&piece[..length]);
+        Ok(false)
+    }
+
+    fn refuse(&mut self, status: &str) {
+        let reply = short_reply(status);
+        let _one = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = (&*self.caller).write_all(reply.as_bytes());
     }
 }
 
@@ -189,7 +407,7 @@ fn read_idle(mut caller: &TcpStream, piece: &mut [u8], heard: &Heard, idle: Dura
 /// what the server answers goes back in TLS. Each way has a thread, since
 /// an answer can come at any time (the stream of events) and so can a
 /// request.
-fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, limit: Instant, idle: Duration, held: Held) -> io::Result<()> {
+fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, limit: Instant, patience: Duration, idle: Duration, held: Held) -> io::Result<()> {
     let mut tls = ServerConnection::new(config).map_err(io::Error::other)?;
     greet(&mut tls, &caller, limit)?;
     let server = TcpStream::connect(("127.0.0.1", inner))?;
@@ -214,7 +432,8 @@ fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, limit: Instant
         let _ = from_server.shutdown(Shutdown::Both);
     });
 
-    let result = asks(&caller, &server, &tls, &heard, idle);
+    let mut source = TlsCaller { caller: &caller, tls: &tls, heard: &heard, idle, initial: true };
+    let result = forward_requests(&mut source, &server, &heard, None, patience);
     // A caller that has said all may still wait for its answer: only the
     // way to the server ends, and the other thread ends the rest after the
     // answer. A failure ends both ways, and that thread with them.
@@ -223,20 +442,17 @@ fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, limit: Instant
     result
 }
 
-/// Plain HTTP of one caller: the head of its first request must finish by
-/// `limit`, and after that both sides are passed on with the same idle and
+/// Plain HTTP of one caller: each request head and body is bounded in size
+/// and time before it reaches the server behind, with the same idle and
 /// stalled-answer bounds as HTTPS.
-fn pass_plain(caller: TcpStream, inner: u16, limit: Instant, idle: Duration, held: Held) -> io::Result<()> {
-    let head = read_head(&caller, limit)?;
-    if !head.windows(4).any(|end| end == b"\r\n\r\n") {
-        return Ok(());
-    }
-    let mut server = TcpStream::connect(("127.0.0.1", inner))?;
-    server.write_all(&head)?;
+fn pass_plain(caller: TcpStream, inner: u16, limit: Instant, patience: Duration, idle: Duration, held: Held) -> io::Result<()> {
+    let server = TcpStream::connect(("127.0.0.1", inner))?;
     let heard = Arc::new(Heard::now());
+    let writing = Arc::new(Mutex::new(()));
     let held = Arc::new(held);
 
-    let (mut from_server, mut to_caller, active, still) = (server.try_clone()?, caller.try_clone()?, heard.clone(), held.clone());
+    let (mut from_server, mut to_caller, active, write_lock, still) =
+        (server.try_clone()?, caller.try_clone()?, heard.clone(), writing.clone(), held.clone());
     std::thread::spawn(move || {
         let _still = still;
         let mut piece = [0u8; 16 * 1024];
@@ -245,6 +461,7 @@ fn pass_plain(caller: TcpStream, inner: u16, limit: Instant, idle: Duration, hel
                 break;
             }
             active.touch();
+            let _one = write_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if to_caller.write_all(&piece[..length]).is_err() {
                 break;
             }
@@ -253,18 +470,8 @@ fn pass_plain(caller: TcpStream, inner: u16, limit: Instant, idle: Duration, hel
         let _ = from_server.shutdown(Shutdown::Both);
     });
 
-    let mut piece = [0u8; 16 * 1024];
-    let result = loop {
-        match read_idle(&caller, &mut piece, &heard, idle) {
-            Ok(0) => break Ok(()),
-            Ok(length) => {
-                if let Err(error) = server.write_all(&piece[..length]) {
-                    break Err(error);
-                }
-            }
-            Err(error) => break Err(error),
-        }
-    };
+    let mut source = PlainCaller { caller: &caller, writing: &writing, heard: &heard, idle };
+    let result = forward_requests(&mut source, &server, &heard, Some(limit), patience);
     let _ = server.shutdown(if result.is_ok() { Shutdown::Write } else { Shutdown::Both });
     let _ = caller.shutdown(Shutdown::Read);
     result
@@ -286,48 +493,6 @@ fn answers(mut server: &TcpStream, caller: &TcpStream, tls: &Mutex<ServerConnect
             let took = tls.writer().write(rest)?;
             rest = &rest[took..];
             flush(&mut tls, caller)?;
-        }
-    }
-}
-
-/// What the caller says in TLS, to the server in the clear, until one of them ends.
-fn asks(caller: &TcpStream, mut server: &TcpStream, tls: &Mutex<ServerConnection>, heard: &Heard, idle: Duration) -> io::Result<()> {
-    let mut piece = [0u8; 16 * 1024];
-    // Nothing read yet, but the handshake may have taken the first request in with its last words.
-    let mut length = 0;
-    loop {
-        let mut said = Vec::new();
-        let closed = {
-            let mut tls = tls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut rest = &piece[..length];
-            loop {
-                let state = tls.process_new_packets().map_err(io::Error::other)?;
-                let mut clear = vec![0u8; state.plaintext_bytes_to_read()];
-                tls.reader().read_exact(&mut clear)?;
-                said.extend(clear);
-                // After its end the TLS takes nothing more in: what came
-                // behind it is left, not offered again and again.
-                if rest.is_empty() || state.peer_has_closed() {
-                    // What the TLS itself has to say back: an alert, new keys.
-                    flush(&mut tls, caller)?;
-                    break state.peer_has_closed();
-                }
-                // Nothing taken is nothing that another turn would take.
-                if tls.read_tls(&mut rest)? == 0 {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-            }
-        };
-        // Written with the TLS let go: a server that is slow to read does
-        // not hold the answers it is writing.
-        server.write_all(&said)?;
-        if closed {
-            return Ok(());
-        }
-        // Read without the TLS held: the answers go on meanwhile.
-        length = read_idle(caller, &mut piece, heard, idle)?;
-        if length == 0 {
-            return Ok(());
         }
     }
 }
@@ -409,7 +574,7 @@ mod tests {
         let (caller, _) = listener.accept().unwrap();
         let (returned, returns) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = pass(caller, inner, server, Instant::now() + PATIENCE, idle, Held::take().unwrap());
+            let _ = pass(caller, inner, server, Instant::now() + PATIENCE, PATIENCE, idle, Held::take().unwrap());
             let _ = returned.send(());
         });
         let mut tls = rustls::ClientConnection::new(client, "localhost".try_into().unwrap()).unwrap();
@@ -488,6 +653,8 @@ mod tests {
     #[test]
     fn a_plain_connection_stops_a_dripped_head_and_forwards_a_half_closed_request() {
         // 1. A head dripped past its limit ends at the limit.
+        let behind = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let inner = behind.local_addr().unwrap().port();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut drips = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (caller, _) = listener.accept().unwrap();
@@ -498,7 +665,7 @@ mod tests {
             }
         });
         let began = Instant::now();
-        assert!(pass_plain(caller, 1, Instant::now() + Duration::from_millis(300), IDLE, Held::take().unwrap()).is_err());
+        assert!(pass_plain(caller, inner, Instant::now() + Duration::from_millis(300), Duration::from_millis(300), IDLE, Held::take().unwrap()).is_err());
         let took = began.elapsed();
         assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(2), "{took:?}");
 
@@ -516,13 +683,116 @@ mod tests {
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let (caller, _) = listener.accept().unwrap();
         std::thread::spawn(move || {
-            let _ = pass_plain(caller, inner, Instant::now() + PATIENCE, IDLE, Held::take().unwrap());
+            let _ = pass_plain(caller, inner, Instant::now() + PATIENCE, PATIENCE, IDLE, Held::take().unwrap());
         });
         client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         let mut got = Vec::new();
         client.read_to_end(&mut got).unwrap();
         assert_eq!(got, answer);
+    }
+
+    #[test]
+    fn oversized_heads_bodies_and_chunked_requests_are_refused_before_the_server() {
+        let cases: &[(&[u8], &str)] = &[
+            // Huge Content-Length (including > isize::MAX on a GET) must never reach tiny_http.
+            (b"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 18446744073709551615\r\n\r\n", "HTTP/1.1 413 "),
+            (b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50000\r\n\r\n", "HTTP/1.1 413 "),
+            (b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n", "HTTP/1.1 411 "),
+            (b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nContent-Length: +5\r\n\r\n", "HTTP/1.1 400 "),
+            (b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n", "HTTP/1.1 400 "),
+        ];
+        let big_head = format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\n\r\n", "a".repeat(MAX_HEAD));
+        for &(raw, expected) in cases.iter().chain(&[(big_head.as_bytes(), "HTTP/1.1 431 ")]) {
+            let behind = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let inner = behind.local_addr().unwrap().port();
+            let (saw_tx, saw_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let (mut asked, _) = behind.accept().unwrap();
+                let mut got = Vec::new();
+                let _ = asked.read_to_end(&mut got);
+                let _ = saw_tx.send(got.len());
+            });
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let (caller, _) = listener.accept().unwrap();
+            std::thread::spawn(move || {
+                let _ = pass_plain(caller, inner, Instant::now() + PATIENCE, PATIENCE, IDLE, Held::take().unwrap());
+            });
+            let _ = client.write_all(raw);
+            let mut reply = String::new();
+            let _ = client.read_to_string(&mut reply);
+            assert!(reply.starts_with(expected), "expected {expected}, got {reply:?}");
+            assert_eq!(saw_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 0, "rejected request reached the server behind");
+        }
+    }
+
+    #[test]
+    fn a_dripped_body_or_second_head_ends_at_patience_without_reaching_the_server() {
+        let patience = Duration::from_millis(300);
+
+        // 1. A POST body dripped 1 byte every 50 ms ends at `patience` and sends nothing to the server.
+        let behind = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let inner = behind.local_addr().unwrap().port();
+        let (saw_tx, saw_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut asked, _) = behind.accept().unwrap();
+            let mut got = Vec::new();
+            let _ = asked.read_to_end(&mut got);
+            let _ = saw_tx.send(got.len());
+        });
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut drips = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (caller, _) = listener.accept().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let began = Instant::now();
+        std::thread::spawn(move || {
+            let _ = pass_plain(caller, inner, Instant::now() + patience, patience, IDLE, Held::take().unwrap());
+            let _ = done_tx.send(());
+        });
+        std::thread::spawn(move || {
+            let _ = drips.write_all(b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5000\r\n\r\n");
+            while drips.write_all(b"a").is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        assert!(done_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        assert!(began.elapsed() >= Duration::from_millis(250));
+        assert_eq!(saw_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 0);
+
+        // 2. On a keep-alive connection, a second head dripped 1 byte every 50 ms ends at `patience`.
+        let behind = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let inner = behind.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut asked, _) = behind.accept().unwrap();
+            let mut first = [0u8; 64];
+            let _ = asked.read(&mut first);
+            let _ = asked.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            let _ = asked.read_to_end(&mut Vec::new());
+        });
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (caller, _) = listener.accept().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = pass_plain(caller, inner, Instant::now() + PATIENCE, patience, IDLE, Held::take().unwrap());
+            let _ = done_tx.send(());
+        });
+        client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut reply = [0u8; 64];
+        let _ = client.read(&mut reply).unwrap();
+        let began = Instant::now();
+        std::thread::spawn(move || {
+            let _ = client.write_all(b"GET /");
+            while client.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        assert!(done_rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        let took = began.elapsed();
+        assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(2), "{took:?}");
     }
 
     #[test]

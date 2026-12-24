@@ -4,7 +4,6 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -111,20 +110,28 @@ pub fn ensure_folder(folder: &Path) -> io::Result<()> {
 }
 
 static SAVING: Mutex<()> = Mutex::new(());
-static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-/// Writes `content` to `path` via a sibling temporary file and rename, so
-/// concurrent saves cannot interleave and a half-written file never replaces
-/// the kept one.
+/// Writes `content` to `path` via a sibling temporary file and rename,
+/// serialized inside this process so concurrent saves cannot interleave and
+/// a half-written file never replaces the kept one. An existing symbolic link
+/// is followed so its target is updated rather than replacing the link.
 pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     let _one = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let folder = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path).unwrap_or_else(|_| {
+            std::fs::read_link(path)
+                .map(|dest| path.parent().map_or(dest.clone(), |dir| dir.join(dest)))
+                .unwrap_or_else(|_| path.to_path_buf())
+        }),
+        _ => path.to_path_buf(),
+    };
+    let folder = target.parent().filter(|parent| !parent.as_os_str().is_empty());
     if let Some(folder) = folder {
         ensure_folder(folder)?;
     }
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("config");
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("config");
+    let temp = target.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let _ = std::fs::remove_file(&temp);
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -134,7 +141,7 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
         file.write_all(content)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&temp, path)
+        std::fs::rename(&temp, &target)
     };
     let result = write();
     if result.is_err() {
@@ -219,6 +226,22 @@ mod tests {
         assert_eq!(file_mode, 0o600);
         let entries: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(entries, [std::ffi::OsStr::new("computers.json")]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_config_follows_an_existing_symlink() {
+        let folder = std::env::temp_dir().join(format!("mando-test-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let target = folder.join("real.json");
+        let link = folder.join("computers.json");
+        std::fs::write(&target, "[]").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        save(Some(&link), &defaults()).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(load(Some(&target)), defaults());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }
