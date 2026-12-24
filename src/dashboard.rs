@@ -49,10 +49,7 @@ pub fn load(path: Option<&PathBuf>, profile: &Profile) -> Vec<String> {
 
 pub fn save(path: Option<&PathBuf>, names: &[String]) -> io::Result<()> {
     let path = path.ok_or_else(|| io::Error::other("no folder of the user to keep the settings of the Screen view in"))?;
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    std::fs::write(path, serde_json::to_string_pretty(names)?)
+    crate::computers::write_atomic(path, serde_json::to_string_pretty(names)?.as_bytes())
 }
 
 #[cfg(test)]

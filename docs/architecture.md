@@ -164,7 +164,9 @@ browser of someone at home (DNS rebinding and cross-site requests):
 
 - the `Host` must be `localhost`, an address written as numbers, or this
   computer's name with or without `.local`;
-- a `POST` needs the `X-Mando` header and a matching `Origin`;
+- only `GET` and `POST` are answered (`405` for everything else);
+- a `POST` needs the `X-Mando` header and a matching `Origin`, and only a
+  `POST` that succeeds wakes the watcher;
 - a request to `/api/` that a browser marks as coming from another site
   (`Sec-Fetch-Site` other than `same-origin` or `none`) is refused, also a
   read: its answer could not be read there, but the request alone would
@@ -178,15 +180,18 @@ browser of someone at home (DNS rebinding and cross-site requests):
 What a caller that is admitted can do to the server itself is bounded: 64
 streams of events at a time (`MOST_STREAMS`; the next gets a `503`), each
 with a thread and a queue of 32 lines, so that a page that stops reading
-is let go and holds neither the other pages nor a change. With `--https`,
-128 connections at a time on the two ports together (`CALLERS` in
-`front.rs`), 10 seconds for the whole of a handshake or of the head of a
-plain request (`Until`: a byte now and then does not extend it, and the
-wait for the first byte is part of it), and 30 seconds for an answer to be
-taken. A caller that ends its side after a request still gets the answer:
-only the way to the server is closed then. After the handshake a caller may stay
-silent without limit, as a page that listens does: 128 idle connections
-still keep everyone else out.
+is let go and holds neither the other pages nor a change. On macOS and
+Linux, both plain HTTP and `--https` go through `front.rs`: 128
+connections at a time on all ports together (`CALLERS`), 10 seconds for
+the whole of a handshake or of the head of a plain request (`Until`: a
+byte now and then does not extend it, and the wait for the first byte is
+part of it), 30 seconds for an answer to be taken, and 60 seconds of
+silence on both sides before a connection is let go (`IDLE`: an open
+stream of events hears from the server every 10 seconds so it stays open,
+while idle connections and stalled request bodies are let go). A caller
+that ends its side after a request still gets the answer: only the way to
+the server is closed then. A `POST` that states a `Content-Length` over
+its limit is refused at once without waiting for its body.
 
 `Sec-Fetch-Site` is sent by browsers only over HTTPS or to `localhost`.
 Over plain HTTP with `--bind lan` or `all`, under a name or an address of
@@ -200,7 +205,10 @@ Linux every user writes to: there another user could hold the lock for
 ever, or put a link in its place. The protection rests on the mode of the
 file, 0600, which is forced also on one that was there: a lock of this
 kind needs no more than to open the file, for reading too. A folder that
-the lock makes is 0700; one that was there keeps its mode.
+the program makes (for the lock, the authority, the computers or the
+dashboard) is 0700; one that was there keeps its mode. `computers.json`
+and `dashboard.json` are written through a sibling temporary file (mode
+0600) and renamed into place under a lock.
 
 The port may be left out of `Host` when it is the scheme's own (80, 443).
 

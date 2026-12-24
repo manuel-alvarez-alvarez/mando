@@ -2,8 +2,10 @@
 //! picture of each, and which USB port of the monitor carries its keyboard.
 //! Kept in a file; nothing of it goes to the monitor until a picture moves.
 
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
@@ -98,12 +100,52 @@ fn listed(computers: &[Computer]) -> Value {
     computers.iter().map(|one| json!({ "name": one.name, "input": one.input, "keyboard": one.keyboard })).collect()
 }
 
+/// Creates `folder` and any missing parents; on Unix, folders created by
+/// this program are for its owner alone (mode 0700).
+pub fn ensure_folder(folder: &Path) -> io::Result<()> {
+    let mut make = std::fs::DirBuilder::new();
+    make.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(folder)
+}
+
+static SAVING: Mutex<()> = Mutex::new(());
+static TEMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+/// Writes `content` to `path` via a sibling temporary file and rename, so
+/// concurrent saves cannot interleave and a half-written file never replaces
+/// the kept one.
+pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+    let _one = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let folder = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(folder) = folder {
+        ensure_folder(folder)?;
+    }
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("config");
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let write = || -> io::Result<()> {
+        let mut file = options.open(&temp)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 pub fn save(path: Option<&PathBuf>, computers: &[Computer]) -> io::Result<()> {
     let path = path.ok_or_else(|| io::Error::other("no folder to keep the computers in"))?;
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    std::fs::write(path, format!("{:#}\n", listed(computers)))
+    write_atomic(path, format!("{:#}\n", listed(computers)).as_bytes())
 }
 
 /// What the page and `computers` show: the list, and the words it can take.
@@ -161,5 +203,22 @@ mod tests {
         std::fs::write(&path, "[{\"name\": \"A\", \"input\": \"vga\"}]").unwrap();
         assert_eq!(load(Some(&path)), defaults());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_config_creates_a_private_folder_and_file_without_leaving_temps() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("mando-test-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("computers.json");
+        save(Some(&path), &defaults()).unwrap();
+        let dir_mode = std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+        let entries: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(entries, [std::ffi::OsStr::new("computers.json")]);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

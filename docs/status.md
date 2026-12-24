@@ -51,21 +51,40 @@ temporary servers and a scratch home, reads only:
   TLS or of the connection: at first it got no answer (the same review).
   With the fix the page came whole 10 times of 10 each way, on a
   temporary server; the end of TLS also in a unit test.
+- Only `GET` and `POST` are answered (`405` for `OPTIONS`, `HEAD`, `PUT`,
+  `DELETE`), a refused `POST` no longer wakes the watcher, and a `POST`
+  with an oversized `Content-Length` is refused at once without waiting
+  for its body (unit tests and live scratch server on macOS, plain HTTP
+  and HTTPS).
+- Idle connections and stalled request bodies are let go after 60 seconds
+  of silence on both sides (`IDLE`), while open event streams stay open
+  as the server writes every 10 seconds; plain HTTP on macOS and Linux
+  goes through `front.rs` too, gaining the same connection cap, first-head
+  timeout, write timeout and idle timeout (unit tests and live scratch
+  server on macOS).
+- Config folders created by the program are mode 0700 and `computers.json`
+  / `dashboard.json` are written atomically with mode 0600 (unit test on
+  macOS). `install.sh` and `install.ps1` validate `MANDO_REPO` and escape
+  the installed path in their service/Run entries (`install.sh` run in a
+  sandbox on macOS; `install.ps1` parsed/checked only, never run).
 - `cargo audit`: no known flaw in the crates (three before, all from the
   TLS of `tiny_http`).
 
-Not run: the new TLS from a phone or a browser other than Chrome, on
-Linux or on the Radxa (it is built there, not here); the limit of 128
-connections; a page that stops reading its stream, other than in a unit
-test; the direct mDNS reply, refused to an asker beyond the local
-network, which was never verified before either.
+Not run: the new TLS and plain HTTP `front.rs` on Linux or on the Radxa
+(it is built there, not here) or from a phone or a browser other than
+Chrome; the limit of 128 connections; a page that stops reading its
+stream, other than in a unit test; the direct mDNS reply, refused to an
+asker beyond the local network, which was never verified before either;
+`install.ps1` on Windows.
 
 Left as it is, for the owner to weigh:
 
-- After its handshake a connection over HTTPS may stay silent without
-  limit, so 128 of them keep everyone else out; and over plain HTTP a
-  page that stops reading keeps its place among the 64 streams until its
-  connection dies. Both need a caller that is admitted.
+- On a multi-user Linux host, the inner `tiny_http` loopback port behind
+  `front.rs` is still reachable by other local users on `127.0.0.1`, and
+  `tiny_http 0.12`'s `EqualReader::drop` allocates `Content-Length` bytes
+  when dropping a request whose body (>1 KiB) was not read.
+- On Windows (where `front.rs` is not compiled), plain HTTP still runs
+  directly on `tiny_http` without connection caps or idle timeouts.
 
 - No password with `--bind lan` and `all` (question 5 below): whoever is
   admitted can change every setting, `factory-reset` included.

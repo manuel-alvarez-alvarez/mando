@@ -42,6 +42,9 @@ $Program = Join-Path $Folder 'mando.exe'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 # Where the releases are. Another value is for a copy of the project.
 $Repo = if ($env:MANDO_REPO) { $env:MANDO_REPO } else { 'manuel-alvarez-alvarez/mando' }
+if ($Repo -notmatch '^[0-9A-Za-z._-]+/[0-9A-Za-z._-]+$' -or $Repo -match '(^|/)\.\.(/|$)') {
+    throw 'MANDO_REPO must be owner/repo'
+}
 
 # ---- What it says. The two colors are the page's: the picture and the keyboard.
 
@@ -307,7 +310,8 @@ $Arguments = "serve --bind $Bind --http-port $Port"
 
 # Not a service of Windows: those run where there is no screen, and the
 # monitor interface of Windows answers only in the session of a user.
-$Hidden = "powershell -NoProfile -WindowStyle Hidden -Command `"Start-Process -WindowStyle Hidden -FilePath '$Program' -ArgumentList '$Arguments'`""
+$SafeProgram = $Program.Replace("'", "''")
+$Hidden = "powershell -NoProfile -WindowStyle Hidden -Command `"Start-Process -WindowStyle Hidden -FilePath '$SafeProgram' -ArgumentList '$Arguments'`""
 try {
     Set-ItemProperty -Path $Run -Name $Label -Value $Hidden
     Start-Process -WindowStyle Hidden -FilePath $Program -ArgumentList $Arguments

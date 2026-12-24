@@ -1,13 +1,12 @@
-//! The ports of the page over HTTPS. On the port of HTTPS a caller that
-//! starts in TLS is answered in TLS here, and what it says is passed on in
-//! the clear to the server, which listens on this computer alone. A caller
-//! that speaks plain HTTP, on that port or on the port of HTTP, is sent to
-//! the same name and path with `https`. So an address typed without the
-//! scheme still works.
+//! The front of the web server: bounds who may connect, how many callers
+//! are held at once, how long a caller may take to say its first words, and
+//! how long a connection may stay silent or leave an answer unread. With
+//! `--https`, TLS is answered here and plain HTTP on either port is sent to
+//! `https`.
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,8 +14,17 @@ use rustls::{ServerConfig, ServerConnection};
 
 use crate::Door;
 
-/// The server behind: its port on this computer, and the TLS it is given.
-pub type Inner = (u16, Arc<ServerConfig>);
+/// What a port of `front` does with a caller that is admitted.
+#[derive(Clone)]
+pub enum Mode {
+    /// Answers TLS and passes the clear bytes to the server on this port;
+    /// plain HTTP on this port is sent to HTTPS.
+    Tls(u16, Arc<ServerConfig>),
+    /// Sends every plain HTTP request on this port to HTTPS.
+    Redirect,
+    /// Passes plain HTTP to the server on this port.
+    Plain(u16),
+}
 
 /// As many callers as are held at a time, on all the ports together: each
 /// costs threads, and without a bound a caller that opens connections and
@@ -25,10 +33,32 @@ const CALLERS: usize = 128;
 static HELD: AtomicUsize = AtomicUsize::new(0);
 
 /// How long a caller may take to say its first words (the handshake of TLS,
-/// or the head of a plain request), and how long it may leave an answer
-/// unread before it is let go.
+/// or the head of a plain request), how long it may leave an answer unread,
+/// and how long a connection may stay silent on both sides before it is let
+/// go. An open stream of events hears from the server every 10 seconds, so
+/// it stays open while idle connections and stalled request bodies end.
 const PATIENCE: Duration = Duration::from_secs(10);
 const STALLED: Duration = Duration::from_secs(30);
+const IDLE: Duration = Duration::from_secs(60);
+
+/// When bytes last moved either way on a connection, from a fixed start.
+struct Heard(Instant, AtomicU64);
+
+impl Heard {
+    fn now() -> Self {
+        Self(Instant::now(), AtomicU64::new(0))
+    }
+
+    fn touch(&self) {
+        self.1.store(self.0.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    fn since(&self) -> Duration {
+        let now = self.0.elapsed().as_millis() as u64;
+        let last = self.1.load(Ordering::Relaxed);
+        Duration::from_millis(now.saturating_sub(last))
+    }
+}
 
 /// One of the `CALLERS`, given back when it is dropped.
 struct Held;
@@ -46,10 +76,8 @@ impl Drop for Held {
     }
 }
 
-/// Listens on `address`. With `inner`, TLS is answered and its content
-/// passed on; without it (the port of plain HTTP), everything is sent to
-/// HTTPS.
-pub fn open(address: (&str, u16), inner: Option<Inner>, door: Door) -> io::Result<()> {
+/// Listens on `address` and handles admitted callers according to `mode`.
+pub fn open(address: (&str, u16), mode: Mode, door: Door) -> io::Result<()> {
     let listener = TcpListener::bind(address)?;
     let came_to = address.1;
     std::thread::spawn(move || {
@@ -58,16 +86,16 @@ pub fn open(address: (&str, u16), inner: Option<Inner>, door: Door) -> io::Resul
             let Some(held) = Held::take() else {
                 continue;
             };
-            let (door, inner) = (door.clone(), inner.clone());
+            let (door, mode) = (door.clone(), mode.clone());
             std::thread::spawn(move || {
-                let _ = one(caller, came_to, inner, &door, held);
+                let _ = one(caller, came_to, mode, &door, held);
             });
         }
     });
     Ok(())
 }
 
-fn one(caller: TcpStream, came_to: u16, inner: Option<Inner>, door: &Door, held: Held) -> io::Result<()> {
+fn one(caller: TcpStream, came_to: u16, mode: Mode, door: &Door, held: Held) -> io::Result<()> {
     // The server behind sees every caller as this computer: who may come in
     // is decided here.
     if !door.admits(caller.peer_addr().ok().as_ref()) {
@@ -83,10 +111,11 @@ fn one(caller: TcpStream, came_to: u16, inner: Option<Inner>, door: &Door, held:
         return Ok(());
     }
     // The first byte of a TLS handshake.
-    match (first[0] == 0x16, inner) {
-        (true, Some((inner, config))) => pass(caller, inner, config, limit, held),
-        (true, None) => Ok(()),
-        (false, _) => redirect(caller, came_to, door, limit),
+    match (first[0] == 0x16, mode) {
+        (true, Mode::Tls(inner, config)) => pass(caller, inner, config, limit, IDLE, held),
+        (true, Mode::Redirect | Mode::Plain(_)) => Ok(()),
+        (false, Mode::Tls(_, _) | Mode::Redirect) => redirect(caller, came_to, door, limit),
+        (false, Mode::Plain(inner)) => pass_plain(caller, inner, limit, IDLE, held),
     }
 }
 
@@ -133,23 +162,46 @@ fn greet(tls: &mut ServerConnection, caller: &TcpStream, limit: Instant) -> io::
     Ok(())
 }
 
+/// Reads from `caller`, giving up only once both sides have been silent for
+/// `idle`. While the server keeps answering (as on `/api/events`), the wait
+/// continues.
+fn read_idle(mut caller: &TcpStream, piece: &mut [u8], heard: &Heard, idle: Duration) -> io::Result<usize> {
+    loop {
+        let spent = heard.since();
+        if spent >= idle {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        caller.set_read_timeout(Some(idle - spent))?;
+        match caller.read(piece) {
+            Ok(length) => {
+                if length > 0 {
+                    heard.touch();
+                }
+                return Ok(length);
+            }
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// The TLS of one caller: what it says goes to the server in the clear, and
 /// what the server answers goes back in TLS. Each way has a thread, since
 /// an answer can come at any time (the stream of events) and so can a
 /// request.
-fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, limit: Instant, held: Held) -> io::Result<()> {
+fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, limit: Instant, idle: Duration, held: Held) -> io::Result<()> {
     let mut tls = ServerConnection::new(config).map_err(io::Error::other)?;
     greet(&mut tls, &caller, limit)?;
-    // A page that listens says nothing for as long as it is open.
-    caller.set_read_timeout(None)?;
     let server = TcpStream::connect(("127.0.0.1", inner))?;
     let tls = Arc::new(Mutex::new(tls));
+    let heard = Arc::new(Heard::now());
     let held = Arc::new(held);
 
-    let (from_server, to_caller, answering, still) = (server.try_clone()?, caller.try_clone()?, tls.clone(), held.clone());
+    let (from_server, to_caller, answering, active, still) =
+        (server.try_clone()?, caller.try_clone()?, tls.clone(), heard.clone(), held.clone());
     std::thread::spawn(move || {
         let _still = still;
-        let whole = answers(&from_server, &to_caller, &answering).is_ok();
+        let whole = answers(&from_server, &to_caller, &answering, &active).is_ok();
         let mut tls = answering.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // Not after a failure: a caller that stopped reading would be
         // waited for once more, for as long again.
@@ -162,7 +214,7 @@ fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, limit: Instant
         let _ = from_server.shutdown(Shutdown::Both);
     });
 
-    let result = asks(&caller, &server, &tls);
+    let result = asks(&caller, &server, &tls, &heard, idle);
     // A caller that has said all may still wait for its answer: only the
     // way to the server ends, and the other thread ends the rest after the
     // answer. A failure ends both ways, and that thread with them.
@@ -171,14 +223,62 @@ fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, limit: Instant
     result
 }
 
+/// Plain HTTP of one caller: the head of its first request must finish by
+/// `limit`, and after that both sides are passed on with the same idle and
+/// stalled-answer bounds as HTTPS.
+fn pass_plain(caller: TcpStream, inner: u16, limit: Instant, idle: Duration, held: Held) -> io::Result<()> {
+    let head = read_head(&caller, limit)?;
+    if !head.windows(4).any(|end| end == b"\r\n\r\n") {
+        return Ok(());
+    }
+    let mut server = TcpStream::connect(("127.0.0.1", inner))?;
+    server.write_all(&head)?;
+    let heard = Arc::new(Heard::now());
+    let held = Arc::new(held);
+
+    let (mut from_server, mut to_caller, active, still) = (server.try_clone()?, caller.try_clone()?, heard.clone(), held.clone());
+    std::thread::spawn(move || {
+        let _still = still;
+        let mut piece = [0u8; 16 * 1024];
+        while let Ok(length) = from_server.read(&mut piece) {
+            if length == 0 {
+                break;
+            }
+            active.touch();
+            if to_caller.write_all(&piece[..length]).is_err() {
+                break;
+            }
+        }
+        let _ = to_caller.shutdown(Shutdown::Both);
+        let _ = from_server.shutdown(Shutdown::Both);
+    });
+
+    let mut piece = [0u8; 16 * 1024];
+    let result = loop {
+        match read_idle(&caller, &mut piece, &heard, idle) {
+            Ok(0) => break Ok(()),
+            Ok(length) => {
+                if let Err(error) = server.write_all(&piece[..length]) {
+                    break Err(error);
+                }
+            }
+            Err(error) => break Err(error),
+        }
+    };
+    let _ = server.shutdown(if result.is_ok() { Shutdown::Write } else { Shutdown::Both });
+    let _ = caller.shutdown(Shutdown::Read);
+    result
+}
+
 /// What the server says, to the caller in TLS, until one of them ends.
-fn answers(mut server: &TcpStream, caller: &TcpStream, tls: &Mutex<ServerConnection>) -> io::Result<()> {
+fn answers(mut server: &TcpStream, caller: &TcpStream, tls: &Mutex<ServerConnection>, heard: &Heard) -> io::Result<()> {
     let mut piece = [0u8; 16 * 1024];
     loop {
         let length = server.read(&mut piece)?;
         if length == 0 {
             return Ok(());
         }
+        heard.touch();
         let mut tls = tls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut rest = &piece[..length];
         // The TLS keeps only so much unsent: it is sent as it fills.
@@ -191,7 +291,7 @@ fn answers(mut server: &TcpStream, caller: &TcpStream, tls: &Mutex<ServerConnect
 }
 
 /// What the caller says in TLS, to the server in the clear, until one of them ends.
-fn asks(mut caller: &TcpStream, mut server: &TcpStream, tls: &Mutex<ServerConnection>) -> io::Result<()> {
+fn asks(caller: &TcpStream, mut server: &TcpStream, tls: &Mutex<ServerConnection>, heard: &Heard, idle: Duration) -> io::Result<()> {
     let mut piece = [0u8; 16 * 1024];
     // Nothing read yet, but the handshake may have taken the first request in with its last words.
     let mut length = 0;
@@ -225,7 +325,7 @@ fn asks(mut caller: &TcpStream, mut server: &TcpStream, tls: &Mutex<ServerConnec
             return Ok(());
         }
         // Read without the TLS held: the answers go on meanwhile.
-        length = caller.read(&mut piece)?;
+        length = read_idle(caller, &mut piece, heard, idle)?;
         if length == 0 {
             return Ok(());
         }
@@ -249,17 +349,23 @@ pub fn target(head: &str, came_to: u16, door: &Door) -> Option<String> {
     Some(format!("https://{name}{at}{path}"))
 }
 
-fn redirect(mut caller: TcpStream, came_to: u16, door: &Door, limit: Instant) -> io::Result<()> {
+/// Reads the head of a plain HTTP request, whole by `limit` and bounded to 8 KiB.
+fn read_head(caller: &TcpStream, limit: Instant) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
     let mut piece = [0u8; 1024];
     // The whole head has a time, not each read of it.
-    let mut hears = Until(&caller, limit);
+    let mut hears = Until(caller, limit);
     while !head.windows(4).any(|end| end == b"\r\n\r\n") && head.len() < 8192 {
         match hears.read(&mut piece)? {
             0 => break,
             length => head.extend(&piece[..length]),
         }
     }
+    Ok(head)
+}
+
+fn redirect(mut caller: TcpStream, came_to: u16, door: &Door, limit: Instant) -> io::Result<()> {
+    let head = read_head(&caller, limit)?;
     // Not for good: the owner may serve plain HTTP again one day.
     let reply = match target(&String::from_utf8_lossy(&head), came_to, door) {
         Some(to) => format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
@@ -287,17 +393,15 @@ mod tests {
         (Arc::new(server), Arc::new(client.with_root_certificates(trusted).with_no_client_auth()))
     }
 
-    /// A caller after its handshake with `pass`, in front of a server that
-    /// reads all that is asked and then answers `answer`. With the caller
-    /// comes the word that `pass` returned.
-    fn passed(answer: &'static [u8]) -> (rustls::ClientConnection, TcpStream, std::sync::mpsc::Receiver<()>) {
+    /// A caller after its handshake with `pass`, in front of a server driven by
+    /// `serve`. With the caller comes the word that `pass` returned.
+    fn passed_with(idle: Duration, serve: impl FnOnce(TcpStream) + Send + 'static) -> (rustls::ClientConnection, TcpStream, std::sync::mpsc::Receiver<()>) {
         let (server, client) = sides();
         let behind = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let inner = behind.local_addr().unwrap().port();
         std::thread::spawn(move || {
-            let (mut asked, _) = behind.accept().unwrap();
-            let _ = asked.read_to_end(&mut Vec::new());
-            let _ = asked.write_all(answer);
+            let (asked, _) = behind.accept().unwrap();
+            serve(asked);
         });
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -305,7 +409,7 @@ mod tests {
         let (caller, _) = listener.accept().unwrap();
         let (returned, returns) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = pass(caller, inner, server, Instant::now() + PATIENCE, Held::take().unwrap());
+            let _ = pass(caller, inner, server, Instant::now() + PATIENCE, idle, Held::take().unwrap());
             let _ = returned.send(());
         });
         let mut tls = rustls::ClientConnection::new(client, "localhost".try_into().unwrap()).unwrap();
@@ -313,6 +417,13 @@ mod tests {
             tls.complete_io(&mut socket).unwrap();
         }
         (tls, socket, returns)
+    }
+
+    fn passed(answer: &'static [u8]) -> (rustls::ClientConnection, TcpStream, std::sync::mpsc::Receiver<()>) {
+        passed_with(IDLE, move |mut asked| {
+            let _ = asked.read_to_end(&mut Vec::new());
+            let _ = asked.write_all(answer);
+        })
     }
 
     /// What the TLS has to send, as one piece.
@@ -346,6 +457,72 @@ mod tests {
         socket.write_all(&records).unwrap();
         drop(socket);
         assert!(returns.recv_timeout(Duration::from_secs(5)).is_ok(), "the caller is still held");
+    }
+
+    #[test]
+    fn a_silent_connection_after_the_handshake_is_let_go() {
+        let began = Instant::now();
+        let (_tls, _socket, returns) = passed_with(Duration::from_millis(250), |mut asked| {
+            let _ = asked.read_to_end(&mut Vec::new());
+        });
+        assert!(returns.recv_timeout(Duration::from_secs(2)).is_ok(), "silent caller was held past the idle limit");
+        assert!(began.elapsed() >= Duration::from_millis(200));
+    }
+
+    #[test]
+    fn a_stream_that_hears_from_the_server_stays_open_past_the_idle_limit() {
+        let (mut tls, mut socket, _returns) = passed_with(Duration::from_millis(250), |mut asked| {
+            for _ in 0..5 {
+                std::thread::sleep(Duration::from_millis(100));
+                if asked.write_all(b"tick\n").is_err() {
+                    break;
+                }
+            }
+        });
+        // Caller sends nothing for 500 ms (twice the idle limit) while the server keeps writing.
+        let mut got = Vec::new();
+        rustls::Stream::new(&mut tls, &mut socket).read_to_end(&mut got).unwrap();
+        assert_eq!(got, b"tick\ntick\ntick\ntick\ntick\n");
+    }
+
+    #[test]
+    fn a_plain_connection_stops_a_dripped_head_and_forwards_a_half_closed_request() {
+        // 1. A head dripped past its limit ends at the limit.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut drips = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (caller, _) = listener.accept().unwrap();
+        std::thread::spawn(move || {
+            let _ = drips.write_all(b"GET /");
+            while drips.write_all(b"a").is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let began = Instant::now();
+        assert!(pass_plain(caller, 1, Instant::now() + Duration::from_millis(300), IDLE, Held::take().unwrap()).is_err());
+        let took = began.elapsed();
+        assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(2), "{took:?}");
+
+        // 2. A half-closed plain request receives the whole answer.
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+        let behind = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let inner = behind.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut asked, _) = behind.accept().unwrap();
+            let _ = asked.read_to_end(&mut Vec::new());
+            let _ = asked.write_all(answer);
+        });
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (caller, _) = listener.accept().unwrap();
+        std::thread::spawn(move || {
+            let _ = pass_plain(caller, inner, Instant::now() + PATIENCE, IDLE, Held::take().unwrap());
+        });
+        client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+        let mut got = Vec::new();
+        client.read_to_end(&mut got).unwrap();
+        assert_eq!(got, answer);
     }
 
     #[test]
