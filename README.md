@@ -9,9 +9,18 @@ part of the screen, moves the keyboard, the USB devices and the sound with
 it, and reads and changes every other setting of the monitor. It is one
 small program with a command line and a web page.
 
-It supports the **Philips Evnia 49M2C8900**. The monitor is recognized by
-the model it reports; other monitors can be added
-(`docs/adding-a-monitor.md`).
+## Supported monitors
+
+| Monitor | Divide the screen | Keyboard and USB | Sound | Settings | Tried on |
+| --- | --- | --- | --- | --- | --- |
+| Philips Evnia 49M2C8900 | Full, Split, Corner (3 sizes, 4 corners) | USB-C or USB upstream | follows the computer; written, not yet verified | all 78 | macOS and Linux |
+
+The monitor is recognized by the model it reports, so nothing is chosen
+by hand. A monitor that is not in the table is not touched: `mando` sends
+a monitor only commands known to be its own. Another model is one folder
+of code and one line: see [`docs/adding-a-monitor.md`](docs/adding-a-monitor.md),
+and [`docs/philips-49m2c8900.md`](docs/philips-49m2c8900.md) for all that
+is known about this one.
 
 ## Quick start
 
@@ -142,11 +151,13 @@ the control channel (DDC/CI) is inside the video cable. The monitor also
 listens on an input it is not showing, so a small always-on board on a
 spare HDMI input can serve the page for every device.
 
-| System | State |
-| --- | --- |
-| macOS, Apple silicon | works |
-| Linux | works on one board, a Radxa Zero 3W over HDMI (`docs/platforms.md`) |
-| Windows | compiles; never run |
+| System | State | Released program |
+| --- | --- | --- |
+| macOS, Apple silicon | works | yes |
+| macOS, Intel | built; never run | yes |
+| Linux, 64-bit ARM | works on one board, a Radxa Zero 3W over HDMI (`docs/platforms.md`) | yes |
+| Linux, 64-bit PC | built; never run with a monitor | yes |
+| Windows, 64-bit PC | built; never run | yes |
 
 ## More
 
