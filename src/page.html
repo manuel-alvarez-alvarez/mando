@@ -973,13 +973,15 @@
       for (const other of rows.values()) if (NEEDS[other.setting.name]?.[0] === setting.name) other.allow();
       row.allow();
     };
+    row.readable = readable;
+    // An answer of the monitor for this row, from a read of its own or of several.
+    row.got = (answer) => { row.take(answer); row.el.classList.remove('silent'); if (said.classList.contains('bad')) say(''); };
     row.read = async () => {
       if (!readable) return;
       // The monitor misses an answer now and then: three tries before the row says so.
       for (let tries = 0; tries < 3; tries++) {
         try {
-          row.take(await call('/api/settings/' + setting.name));
-          row.el.classList.remove('silent'); if (said.classList.contains('bad')) say('');
+          row.got(await call('/api/settings/' + setting.name));
           return;
         } catch (error) { await new Promise((wait) => setTimeout(wait, 350)); }
       }
@@ -1039,10 +1041,35 @@
     off: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   };
 
-  // The values of the tiles in view, one read after the other, with the rows of the Settings view.
+  // ---- Reading values. The rows that come into view are asked for together, a few in one request:
+  // the server finds the monitor once for all of them, which costs more than the reads themselves.
+  // Few enough that the first ones show soon, and that a change made meanwhile does not wait long.
+  const AT_ONCE = 8;
+  let wanted = [];   // rows that wait to be read
+  function ask(row) {
+    row.asked = true;
+    wanted.push(row);
+    if (wanted.length === 1) reading = reading.then(readWanted);
+  }
+  async function readWanted() {
+    while (wanted.length) {
+      const some = wanted.splice(0, AT_ONCE);
+      const names = [...new Set(some.filter((row) => row.readable).map((row) => row.setting.name))];
+      let answers = [];
+      // Without an answer for the lot, each row asks for itself below.
+      if (names.length) try { answers = (await call('/api/values?names=' + names.join(','))).values; } catch {}
+      for (const row of some) {
+        const answer = answers.find((one) => one.name === row.setting.name && !one.error);
+        // A row that got none asks by itself, with its own tries and its own word about it.
+        if (answer) row.got(answer); else await row.read();
+      }
+    }
+  }
+
+  // The values of the tiles in view, with the rows of the Settings view.
   function readTiles() {
     if (!here || view !== 'screen') return;
-    for (const row of tiles.values()) if (!row.asked && row.show) { row.asked = true; reading = reading.then(row.read); }
+    for (const row of tiles.values()) if (!row.asked && row.show) ask(row);
   }
 
   async function keepBoard(next) {
@@ -1224,7 +1251,7 @@
         const row = rows.get(el.dataset.name);
         const on = query ? query.split(/\s+/).every((word) => el.dataset.words.includes(word)) : section.dataset.group === current;
         el.hidden = !on; some ||= on;
-        if (on && here && !row.asked && row.show) { row.asked = true; reading = reading.then(row.read); }
+        if (on && here && !row.asked && row.show) ask(row);
       }
       section.hidden = !some; any ||= some;
     }

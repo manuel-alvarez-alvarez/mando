@@ -133,6 +133,32 @@ fn get(name: &str) -> io::Result<Value> {
     report(monitor.as_mut(), setting(profile, name)?)
 }
 
+/// As many settings as one request may ask for. The channel is held for all
+/// of them, and a change that someone makes meanwhile waits that long.
+const AT_ONCE: usize = 16;
+
+/// Several settings with the monitor opened once. Finding the monitor costs
+/// more than a read, on some systems many times more, so a page that shows
+/// ten settings asks for them together.
+fn gets(names: &str) -> io::Result<Value> {
+    let names: Vec<&str> = names.split(',').filter(|name| !name.is_empty()).collect();
+    if names.is_empty() || names.len() > AT_ONCE {
+        return Err(bad(format!("between 1 and {AT_ONCE} names, with commas between them")));
+    }
+    let _one = channel();
+    let (mut monitor, profile) = open()?;
+    // A name that is no setting fails the request before anything is read.
+    let settings = names.iter().map(|name| setting(profile, name)).collect::<io::Result<Vec<_>>>()?;
+    Ok(json!({ "values": reports(monitor.as_mut(), &settings) }))
+}
+
+/// Each setting as `get` answers it. One that the monitor does not answer
+/// has an error in place of a value, and the others are read all the same.
+fn reports(monitor: &mut dyn Link, settings: &[&Setting]) -> Vec<Value> {
+    let one = |setting: &&Setting| report(monitor, setting).unwrap_or_else(|error| json!({ "name": setting.name, "error": error.to_string() }));
+    settings.iter().map(one).collect()
+}
+
 /// Writes a value. A setting with a warning needs `confirmed`. The answer is
 /// the value read back, or nothing where the monitor cannot say it.
 fn set(name: &str, word: &str, confirmed: bool) -> io::Result<Value> {
@@ -538,6 +564,7 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         (false, "/usb") => (200, "text/html; charset=utf-8", include_str!("usb.html").to_string()),
         (false, "/api/state") => said(state()),
         (false, "/api/settings") => (200, json, table(profile()).to_string()),
+        (false, path) if path.starts_with("/api/values?names=") => said(gets(&path["/api/values?names=".len()..])),
         (false, "/api/profile") => (200, json, describe(profile()).to_string()),
         (true, "/api/layout") => match body(request) {
             Some(wanted) => said(arrange(&wanted)),
@@ -864,6 +891,31 @@ mod tests {
         assert_eq!(monitor.1, [5]);
         sound_to(&mut monitor, profile, "no-such-input");
         assert_eq!(monitor.1, [5]);
+    }
+
+    #[test]
+    fn settings_read_together_answer_each_for_itself() {
+        use super::{monitors, reports, settings::Setting, Link};
+        /// A monitor that knows the brightness and stays silent on the rest.
+        struct Fake(u32);
+        impl Link for Fake {
+            fn get(&mut self, setting: &Setting) -> std::io::Result<(u16, u16)> {
+                self.0 += 1;
+                if setting.name == "brightness" { Ok((100, 40)) } else { Err(std::io::Error::other("no answer")) }
+            }
+            fn set(&mut self, _: &Setting, _: u16) -> std::io::Result<()> {
+                unreachable!("a read writes nothing")
+            }
+        }
+        let profile = monitors::ALL[0];
+        let asked = [profile.find("contrast").unwrap(), profile.find("brightness").unwrap()];
+        let mut monitor = Fake(0);
+        let answers = reports(&mut monitor, &asked);
+        // In the order asked; the silent one does not take the other with it.
+        assert_eq!(answers[0]["name"], "contrast");
+        assert!(answers[0]["error"].is_string() && answers[0].get("value").is_none());
+        assert_eq!(answers[1], serde_json::json!({ "name": "brightness", "value": "40", "min": 0, "max": 100 }));
+        assert_eq!(monitor.0, 2);
     }
 
     #[test]

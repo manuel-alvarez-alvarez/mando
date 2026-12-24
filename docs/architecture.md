@@ -128,6 +128,7 @@ has an `Origin`, that origin must be the server's own.
 | `POST /api/layout` | any of `mode`, `main`, `second`, `size`, `place`, `keyboard` |
 | `GET /api/settings` | the whole table |
 | `GET /api/settings/<name>` | one value |
+| `GET /api/values?names=a,b,c` | up to 16 values with the monitor found once: `{"values": [{name, value, ...} \| {name, error}]}`, in the order asked. An unknown name fails the whole request (404); a setting the monitor does not answer has `error` and the others are read all the same |
 | `POST /api/settings/<name>` | `{"value": "60"}`, plus `"confirmed": true` for a setting with a warning |
 | `POST /api/kvm` | `{"mode": "usb-c"}` |
 | `POST /api/switch` | `{"input": "<input or computer name>"}` |
@@ -238,6 +239,12 @@ step, no framework.
   in Settings show each other's value. The list is kept by the server
   (`dashboard.rs`, `dashboard.json` beside `computers.json`, or the file
   named by `MANDO_DASHBOARD`), so every device has the same board.
+- **Reading values**: rows that come into view are queued (`ask`) and
+  read eight at a time through `/api/values`. Finding the monitor costs
+  more than a read (about 0.4 s against 0.06 s on the Radxa), so one
+  request a setting was mostly that cost, repeated. A row without an
+  answer in the lot falls back to its own request, with its three tries
+  and its "Ask again".
 - **Settings view**: fixed groups "Computers" and "Install as an app",
   then one group per `group` of the table, with a search.
 - It asks `GET /api/profile` first and draws only what the monitor can do.
