@@ -2,19 +2,80 @@
 
 A remote control for your monitor, from any computer or phone at home.
 
+![The Screen view: two computers side by side, the keyboard and the sound with the laptop, and quick settings under the screen](docs/images/screen.png)
+
 `mando` (Spanish for "remote control") decides which computer is on which
-part of the screen, moves the keyboard and USB devices with it, and reads
-and changes every other setting of the monitor. It is one small program
-with a command line and a web page.
+part of the screen, moves the keyboard, the USB devices and the sound with
+it, and reads and changes every other setting of the monitor. It is one
+small program with a command line and a web page.
 
-It supports the **Philips Evnia 49M2C8900**. The monitor is recognized by
-the model it reports; other monitors can be added
-(`docs/adding-a-monitor.md`).
+## Supported monitors
 
-## Install
+| Monitor | Divide the screen | Keyboard and USB | Sound | Settings |
+| --- | --- | --- | --- | --- |
+| Philips Evnia 49M2C8900 | Full, Split, Corner (3 sizes, 4 corners) | USB-C or USB upstream | follows the computer | all 78 |
 
-The page, started with your session, for your user and with no
-administrator:
+The monitor is recognized by the model it reports, so nothing is chosen
+by hand. A monitor that is not in the table is not touched: `mando` sends
+a monitor only commands known to be its own. Another model is one folder
+of code and one line: see [`docs/adding-a-monitor.md`](docs/adding-a-monitor.md),
+and [`docs/philips-49m2c8900.md`](docs/philips-49m2c8900.md) for all that
+is known about this one.
+
+## Quick start
+
+On a Mac or a Linux computer that has a picture on the monitor:
+
+```
+curl -fsSL https://raw.githubusercontent.com/manuel-alvarez-alvarez/mando/main/install.sh | sh
+```
+
+Then open **http://localhost** on that computer. That is all: the page
+starts with your session from now on, for your user, and no administrator
+was asked.
+
+To use it from your phone and every other device at home, install it for
+your network instead, and open **https://mando.local** anywhere:
+
+```
+curl -fsSL https://raw.githubusercontent.com/manuel-alvarez-alvarez/mando/main/install.sh | sh -s -- --bind lan --https
+```
+
+The page has **no password**: with `--bind lan`, anyone on your network
+can change the monitor.
+
+To take it away again:
+
+```
+curl -fsSL https://raw.githubusercontent.com/manuel-alvarez-alvarez/mando/main/uninstall.sh | sh
+```
+
+The installer downloads the released program for your computer and
+installs it only if its SHA-256 is the one the release states. Rather
+read a script before running it? Clone the project and run `./install.sh`
+there; it does the same.
+
+## What it looks like
+
+| Every setting of the monitor, with a search | On a phone |
+| --- | --- |
+| ![The Settings view: the groups of settings at the left, and the picture settings with sliders, lists and switches](docs/images/settings.png) | <img src="docs/images/phone.png" width="260" alt="The Screen view on a phone: one computer on the whole screen and another in a corner"> |
+
+- **Screen**: Full, Split or Corner. Drag a computer onto any part of the
+  screen; tap a picture to send the keyboard to its computer. Where the
+  monitor can choose whose sound it plays, the sound goes with it.
+- **Quick settings**, under the screen: the settings you use most, as
+  tiles. Choose "Add settings", then drag a setting to its place; drag a
+  tile to move it, or back down to take it off. Every device shows the
+  same ones.
+- **Settings**: your computers (a name, the input of its picture, the USB
+  port of its keyboard), every setting of the monitor with a search, and
+  how to install the page as an app with its own icon.
+- Light and dark, and it installs as an app on a phone or a computer.
+
+## Install, in full
+
+From a copy of the project:
 
 ```
 ./install.sh                          # macOS and Linux; asks who may use the page
@@ -22,19 +83,18 @@ administrator:
 ./uninstall.sh                        # --all also removes your computers list and the certificate
 ```
 
-Windows (written, never run; no HTTPS there):
+Windows (experimental; no HTTPS there):
 
 ```
 powershell -ExecutionPolicy Bypass -File install.ps1 [-Bind host|lan|all] [-HttpPort N] [-Version V] [-FromSource] [-Attestation auto|require|skip]
 powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-All]
 ```
 
-The scripts download the released program for your computer and install
-it only if its SHA-256 is the one the release states. Where GitHub's `gh`
-is installed and logged in, they also check GitHub's attestation that the
-project's release workflow built it. Where there is no release to
-download, they build the program from this source, which needs Rust
-(https://rustup.rs). More in `docs/releases.md`.
+Where GitHub's `gh` is installed and logged in, the scripts also check
+GitHub's attestation that the project's release workflow built the
+program. Where there is no release to download, they build the program
+from the source, which needs Rust (https://rustup.rs). More in
+`docs/releases.md`.
 
 | Option | Meaning |
 | --- | --- |
@@ -63,19 +123,6 @@ certificate, once. The page tells how under Settings, "Install as an app".
 On Linux a port under 1024 needs one command as administrator; the
 installer prints it, or choose other ports.
 
-## The page
-
-- **Screen**: Full, Split or Corner. Drag a computer onto any part of the
-  screen; tap a picture to send the keyboard to its computer. Where the
-  monitor can choose whose sound it plays, the sound goes with it.
-- **Quick settings**, under the screen: the settings you use most, as
-  tiles. Choose "Add settings", then drag a setting to its place; drag a
-  tile to move it, or back down to take it off. Every device shows the
-  same ones.
-- **Settings**: your computers (a name, the input of its picture, the USB
-  port of its keyboard), every setting of the monitor with a search, and
-  how to install the page as an app with its own icon.
-
 ## The command line
 
 ```
@@ -100,15 +147,40 @@ with the value read back, so a refused change shows as the old value.
 ## What it needs
 
 A live picture link from the computer that runs `mando` to the monitor:
-the control channel (DDC/CI) is inside the video cable. The monitor also
-listens on an input it is not showing, so a small always-on board on a
-spare HDMI input can serve the page for every device.
+the control channel (DDC/CI) is inside the video cable.
 
-| System | State |
-| --- | --- |
-| macOS, Apple silicon | works |
-| Linux | works on one board, a Radxa Zero 3W over HDMI (`docs/platforms.md`) |
-| Windows | compiles; never run |
+| System | Support | Released program |
+| --- | --- | --- |
+| macOS, Apple silicon and Intel | yes | yes |
+| Linux, 64-bit ARM and PC | yes | yes |
+| Windows, 64-bit PC | experimental | yes |
+
+Details for each system, and what is known to work, are in
+[`docs/platforms.md`](docs/platforms.md) and [`docs/status.md`](docs/status.md).
+
+## An always-on remote
+
+A monitor listens for commands on every input, also on one it is not
+showing. So the computer that runs `mando` does not have to be one of the
+computers you work on.
+
+The setup this project grew up with: a **Radxa Zero 3W**, a board the size
+of a stick of gum, plugged into a spare HDMI input of the monitor and
+powered over USB. It runs nothing but `mando`:
+
+```
+./install.sh --bind lan --https
+```
+
+From then on **https://mando.local** answers on the home network at any
+hour, whichever computers are on, asleep or unplugged, and whichever
+input the monitor shows. A phone on the sofa, the laptop, the desktop:
+they all open the same page and see the same computers and the same quick
+settings, because the board keeps them.
+
+Any small Linux board with a video output should do. What it takes to
+prepare one (the Radxa needed one small change to reach the control
+channel over its HDMI port) is in [`docs/platforms.md`](docs/platforms.md).
 
 ## More
 

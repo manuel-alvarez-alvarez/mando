@@ -42,10 +42,17 @@ finger has dragged one.
   `switch`): the read is run, the write never. It changes what the owner
   hears: ask before trying it.
 
-- Releases (`docs/releases.md`): the installers' download, SHA-256 and
-  attestation checks ran on a Mac against a stand-in release, never
-  against a real one. No release has been made: release-please, the
-  attestation and the upload are written and have not run.
+- Releases (`docs/releases.md`): release 0.1.0 was made by the workflow
+  on 2026-12-24, with its notes, five programs and `SHA256SUMS`. The
+  installer, piped from GitHub as the README says, downloaded it on a Mac,
+  found its SHA-256 the released one and installed it (in the installer
+  sandbox); the uninstaller piped the same way removed it.
+- **Release 0.1.0 has no attestation**: it was made while the repository
+  was private, where the workflow leaves that step out. With `gh` logged
+  in, the installer therefore stops on 0.1.0 unless told
+  `--attestation skip`. The attestation step and the installers' check
+  of a real attestation have still never run; the next release is the
+  first that can have one.
 - What did run on GitHub (2026-12-24, pull request 2): the build of all
   five targets, and the unit tests on macOS, Linux and Windows. The
   macOS arm64 program built there read the real monitor on the Mac, and

@@ -110,6 +110,7 @@ job has only the permissions it uses.
   failed attestation, and `require` without `gh` each stop the install
   with nothing installed; no release leads to a build from source.
 - *Written*: `install.ps1` (never run, like the rest of Windows).
-- *Run* on GitHub: the builds of the five targets and the tests on the
-  three systems. The built programs for macOS arm64 and Linux arm64 read
-  the real monitor. Not run: release-please, the attestation, the upload.
+- *Run* on GitHub: the builds of the five targets, the tests on the
+  three systems, and release 0.1.0 with its notes and files. The
+  installer downloaded and checked that release on a Mac. Not run: the
+  attestation, which 0.1.0 does not have (`docs/status.md`).
