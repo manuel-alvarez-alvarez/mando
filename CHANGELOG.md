@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/manuel-alvarez-alvarez/mando/compare/v0.1.0...v0.1.1) (2026-12-24)
+
+
+### Performance Improvements
+
+* **page:** read the settings in view together ([#5](https://github.com/manuel-alvarez-alvarez/mando/issues/5)) ([b758950](https://github.com/manuel-alvarez-alvarez/mando/commit/b758950bceeb6e74cd8b0076d54376bffce82401))
+
 ## 0.1.0 (2026-12-24)
 
 
