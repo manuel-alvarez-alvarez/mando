@@ -45,8 +45,12 @@ README.md                 for the person who uses the tool
 LICENSE                   Apache License 2.0
 CONTRIBUTING.md           setup, branches and pull requests, Conventional Commits
 .githooks/commit-msg      refuses a commit message that is not a Conventional Commit
-install.sh, uninstall.sh  macOS and Linux: build, copy, service of the user
+install.sh, uninstall.sh  macOS and Linux: download or build, copy, service of the user
 install.ps1, uninstall.ps1  Windows: the same (never run)
+.github/workflows/test.yml      tests, script checks and (pull requests) a build of every target
+.github/workflows/release.yml   on main only: release-please, and the release's files
+.github/workflows/build.yml     the build of every target, called by the two above
+release-please-config.json, .release-please-manifest.json   its settings and the last version
 src/
   main.rs                 command line, HTTP server, routes, who may connect
   profile.rs              the interfaces a monitor must provide
@@ -73,6 +77,7 @@ docs/
   ddc-ci.md               the protocol as this program speaks it, and its traps
   philips-49m2c8900.md    everything known about the one supported monitor
   platforms.md            macOS, Linux (and the Radxa board), Windows
+  releases.md             how a release is made, and what the installers check
   status.md               what was run, what was not, what is open
 tools/
   README.md               what each tool is for
@@ -111,6 +116,8 @@ There is no cross-check for Linux from the Mac any more: HTTPS pulled in
   `node --check` on it.
 - **The installers** are tested with a fake `HOME` and a stand-in
   `launchctl` or `systemctl` first on `PATH` that starts the copied program.
+  A stand-in `curl` and `gh` play a release and its attestation; without
+  them, pass `--from-source` so that the test does not depend on GitHub.
   That exercises the whole script without creating a real service.
 - **Writes that change the picture** need the owner's yes, in words, for
   that specific test.
@@ -148,4 +155,5 @@ There is no cross-check for Linux from the Mac any more: HTTPS pulled in
 | Change the page | `docs/architecture.md` ("The page"), then `page.html` |
 | A monitor that answers oddly | `docs/ddc-ci.md` |
 | A new system or board | `docs/platforms.md` |
+| Releases, or what an installer trusts | `docs/releases.md` |
 | Know what is safe to claim | `docs/status.md` |

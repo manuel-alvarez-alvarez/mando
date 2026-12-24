@@ -1,0 +1,83 @@
+# Builds and packs the program for every system. Not started by anything
+# itself: test.yml calls it on a pull request, so that a release is never
+# the first time the program is built, and release.yml calls it for a
+# release. The packed programs are left as artifacts of the calling run.
+#
+# Every action is pinned to a commit, not to a tag that can be moved.
+
+name: Build
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-apple-darwin
+            os: macos-15
+          # The older Ubuntu on purpose: a program runs where the C library
+          # is at least as new as where it was built (here 2.35).
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04
+            packages: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          # Windows is built from Linux, as it is checked on a developer's
+          # computer. The program it makes was never run.
+          - target: x86_64-pc-windows-gnu
+            os: ubuntu-22.04
+            packages: gcc-mingw-w64-x86-64
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+      - name: Cross-compilers
+        if: matrix.packages
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: |
+          sudo apt-get update -q
+          # shellcheck disable=SC2086  # a list of names
+          sudo apt-get install -y -q --no-install-recommends $PACKAGES
+      - name: Build
+        run: cargo build --release --locked --target "$TARGET"
+      - name: Package
+        run: |
+          mkdir dist package
+          cp LICENSE package/
+          case "$TARGET" in
+            *windows*)
+              cp "target/$TARGET/release/mando.exe" package/
+              (cd package && zip -q -X "../dist/mando-$TARGET.zip" mando.exe LICENSE)
+              ;;
+            *)
+              cp "target/$TARGET/release/mando" package/
+              tar -czf "dist/mando-$TARGET.tar.gz" -C package mando LICENSE
+              ;;
+          esac
+          ls -l dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mando-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7

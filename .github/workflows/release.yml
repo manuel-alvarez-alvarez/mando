@@ -1,0 +1,80 @@
+# Runs on main only, after every merge.
+#
+# release-please keeps a pull request open with the next version and its
+# notes, made from the commits. When that pull request is merged, it makes
+# the release and its notes, and the programs are built (build.yml),
+# summed, attested and added to it.
+#
+# Nothing here runs for a pull request: this workflow can write to the
+# repository and sign attestations, and code that is not on main yet has no
+# business near that. Pull requests are checked by test.yml.
+#
+# Every action is pinned to a commit, not to a tag that can be moved.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+# Nothing by default: each job asks for what it needs.
+permissions: {}
+
+jobs:
+  release-please:
+    name: Version and notes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    name: Build
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    name: Add the programs to the release
+    needs: [release-please, build]
+    if: needs.release-please.outputs.created == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write        # add files to the release
+      id-token: write        # sign the attestation as this workflow
+      attestations: write    # keep the attestation
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: SHA-256 of every file
+        working-directory: dist
+        run: |
+          sha256sum mando-* > SHA256SUMS
+          cat SHA256SUMS
+      # Says, signed by GitHub, that these files were built by this workflow
+      # from this commit. A private repository has attestations only on some
+      # plans, so there the release goes without.
+      - name: Attest
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag }}
+        run: gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber

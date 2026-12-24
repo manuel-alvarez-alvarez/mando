@@ -1,11 +1,13 @@
-﻿# Installs mando for your user on Windows: gets the program, puts it
-# in %LOCALAPPDATA%\mando and makes the page start when you log on
+﻿# Installs mando for your user on Windows: gets the program (the
+# released one, checked; or built from this source), puts it in
+# %LOCALAPPDATA%\mando and makes the page start when you log on
 # (an entry of your user under Run). No administrator is asked.
 # uninstall.ps1 takes all of it away again.
 #
 # Written and never run: like the Windows backend of the program itself.
 #
 #   powershell -ExecutionPolicy Bypass -File install.ps1 [-Bind host|lan|all] [-HttpPort N]
+#       [-Version V] [-FromSource] [-Attestation auto|require|skip]
 #
 # No HTTPS on Windows yet.
 
@@ -16,7 +18,15 @@ param(
     # page has no password. Without it the installer asks.
     [ValidateSet('host', 'lan', 'all')][string]$Bind,
     # In place of 80.
-    [ValidateRange(1, 65535)][int]$HttpPort = 80
+    [ValidateRange(1, 65535)][int]$HttpPort = 80,
+    # That release (0.2.0 or v0.2.0) in place of the latest.
+    [ValidatePattern('^[0-9A-Za-z.-]+$')][string]$Version = 'latest',
+    # Build from this source, download nothing.
+    [switch]$FromSource,
+    # GitHub's signed statement that the program was built by the project's
+    # release workflow: checked where GitHub's gh is here and logged in
+    # (auto), a condition of the install (require), or left out (skip).
+    [ValidateSet('auto', 'require', 'skip')][string]$Attestation = 'auto'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +40,8 @@ $Run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $Folder = Join-Path $env:LOCALAPPDATA 'mando'
 $Program = Join-Path $Folder 'mando.exe'
 $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
+# Where the releases are. Another value is for a copy of the project.
+$Repo = if ($env:MANDO_REPO) { $env:MANDO_REPO } else { 'manuel-alvarez-alvarez/mando' }
 
 # ---- What it says. The two colors are the page's: the picture and the keyboard.
 
@@ -109,10 +121,110 @@ function Get-Address {
     }
 }
 
-# ---- Where the program comes from. Today: built from this source. Later: a
-# release downloaded from GitHub, with its attestation checked before
-# anything is installed (`gh attestation verify`). Whatever the way, this
-# step gives the path of a program that runs, or stops.
+# ---- Where the program comes from: the release for this computer, or this
+# source. Whatever the way, the step gives the path of a program that runs,
+# or stops.
+#
+# A downloaded program is installed only if its SHA-256 is the one in the
+# SHA256SUMS of its release. That catches a damaged or swapped file; it does
+# not catch someone who can change the release itself, since the sums come
+# from the same place. The attestation does: it is signed by GitHub for the
+# release workflow of the project, on its main branch, and `gh` checks it
+# against keys that the release does not hold.
+
+# Checks the attestation of a downloaded file, or stops. Gives the words
+# for what was done.
+function Test-Attestation([string]$File) {
+    if ($Attestation -eq 'skip') { return 'its attestation was not asked for' }
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    $logged = $false
+    if ($gh) {
+        $ErrorActionPreference = 'Continue'
+        & $gh.Source auth status 2>&1 | Out-Null
+        $logged = $LASTEXITCODE -eq 0
+        $ErrorActionPreference = 'Stop'
+    }
+    if (-not $logged) {
+        if ($Attestation -eq 'require') {
+            Fail "The attestation cannot be checked: that takes GitHub's gh, logged in."
+            Then 'Install it from https://cli.github.com and run `gh auth login`.'
+            Stop-Here
+        }
+        return "its attestation was not checked, which takes GitHub's gh, logged in"
+    }
+    Write-Host '   …  Checking its attestation' -ForegroundColor DarkGray
+    $ErrorActionPreference = 'Continue'
+    $said = & $gh.Source attestation verify $File --repo $Repo --signer-workflow "$Repo/.github/workflows/release.yml" --source-ref refs/heads/main --deny-self-hosted-runners 2>&1 | Out-String
+    $verified = $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop'
+    if (-not $verified) {
+        Fail 'GitHub does not attest that this program was built by the project. Nothing is installed.'
+        Then $said.Trim()
+        Then "A release of a private project may have no attestation: -Attestation skip`ninstalls on the SHA-256 alone, and -FromSource builds it here."
+        Stop-Here
+    }
+    return 'GitHub attests that the release workflow of the project built it'
+}
+
+# The path of the downloaded program, or nothing with the reason in
+# $script:NoRelease where there is none to download.
+function Get-ProgramFromRelease {
+    if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+        $script:NoRelease = "no program is released for this kind of computer ($env:PROCESSOR_ARCHITECTURE)"
+        return $null
+    }
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+    $tag = if ($Version -eq 'latest') { $null } elseif ($Version.StartsWith('v')) { $Version } else { "v$Version" }
+    if (-not $tag) {
+        try { $tag = (Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 "https://api.github.com/repos/$Repo/releases/latest").tag_name } catch { }
+        if ($tag -notmatch '^v[0-9][0-9A-Za-z.-]*$') {
+            $script:NoRelease = "GitHub shows no release of $Repo"
+            return $null
+        }
+    }
+    $packed = 'mando-x86_64-pc-windows-gnu.zip'
+    $from = "https://github.com/$Repo/releases/download/$tag"
+    $fetched = Join-Path ([IO.Path]::GetTempPath()) ("mando." + [IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Force $fetched | Out-Null
+    $script:Fetched = $fetched
+    $file = Join-Path $fetched $packed
+    Write-Host "   …  Downloading mando $tag" -ForegroundColor DarkGray
+    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -OutFile $file "$from/$packed" }
+    catch {
+        $script:NoRelease = "the release $tag has no program for this computer ($packed)"
+        return $null
+    }
+    # From here on a download exists: whatever is wrong with it stops the
+    # install. It is never a reason to go on another way without a word.
+    $sums = Join-Path $fetched 'SHA256SUMS'
+    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -OutFile $sums "$from/SHA256SUMS" }
+    catch {
+        Fail "The release $tag does not state the SHA-256 of its files. Nothing is installed."
+        Then "A release that is being made has them a few minutes later: try again,`nor build it here with -FromSource."
+        Stop-Here
+    }
+    $stated = ''
+    foreach ($line in Get-Content $sums) {
+        $parts = $line -split '\s+', 2
+        if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -ceq $packed) { $stated = $parts[0].ToLowerInvariant() }
+    }
+    $has = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+    if ($stated -notmatch '^[0-9a-f]{64}$' -or $stated -cne $has) {
+        Fail 'The download is not the released program: its SHA-256 differs. Nothing is installed.'
+        Then "the release states  $stated`nthe download has    $has"
+        Stop-Here
+    }
+    $attested = Test-Attestation $file
+    Expand-Archive -Force -Path $file -DestinationPath (Join-Path $fetched 'out')
+    $program = Join-Path $fetched 'out\mando.exe'
+    if (-not (Test-Path $program)) {
+        Fail 'The download holds no program. Nothing is installed.'
+        Stop-Here
+    }
+    Done "mando $tag is downloaded, and its SHA-256 is the released one"
+    Then "$has`n$attested"
+    return $program
+}
 
 function Get-ProgramFromSource {
     $built = Join-Path $Here 'target\release\mando.exe'
@@ -143,7 +255,14 @@ function Get-ProgramFromSource {
 
 Banner 'Install on Windows'
 
-$Built = Get-ProgramFromSource
+$Built = if ($FromSource) { $null } else { Get-ProgramFromRelease }
+if (-not $Built) {
+    if (-not $FromSource) {
+        Warn "No released program to download: $script:NoRelease."
+        Then 'It is built from this source instead.'
+    }
+    $Built = Get-ProgramFromSource
+}
 
 $ErrorActionPreference = 'Continue'
 $shown = & $Built status 2>&1 | Out-String
@@ -181,6 +300,7 @@ if (Test-Listens) {
 
 New-Item -ItemType Directory -Force -Path $Folder | Out-Null
 Copy-Item -Force $Built $Program
+if ($script:Fetched) { Remove-Item -Recurse -Force $script:Fetched -ErrorAction SilentlyContinue }
 Done "The program is at $Program"
 
 $Arguments = "serve --bind $Bind --http-port $Port"

@@ -251,7 +251,9 @@ step, no framework.
 ## Installers
 
 `install.sh` (POSIX sh; macOS and Linux) and `install.ps1` (Windows) do the
-same steps: get the program, check the monitor answers, copy the program
+same steps: get the program (the release for the computer, its SHA-256
+and attestation checked, or a build from source: `docs/releases.md`),
+check the monitor answers, copy the program
 to the user's folder, create a service of the user, wait for the page to
 answer, print the addresses. `uninstall.sh` / `uninstall.ps1` undo it;
 `--all` / `-All` also removes the configuration folder.

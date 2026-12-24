@@ -1,0 +1,98 @@
+# The checks of every pull request, and of main after every merge: the
+# scripts, the title, and the tests on each system. A pull request is also
+# built for every system the releases are for. No monitor is needed.
+#
+# Every action is pinned to a commit, not to a tag that can be moved.
+
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {}
+
+# A newer push to the same pull request makes the older run pointless.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Scripts and messages
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The shell scripts
+        run: shellcheck install.sh uninstall.sh .githooks/commit-msg
+      - name: The PowerShell scripts parse
+        # No more than that: they were never run on Windows.
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($file in 'install.ps1', 'uninstall.ps1') {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
+            foreach ($one in $errors) { Write-Host "::error file=$file,line=$($one.Extent.StartLineNumber)::$($one.Message)"; $bad = 1 }
+          }
+          exit $bad
+      - name: The script of the page parses
+        # The last <script> of the page is all of its program.
+        run: |
+          python3 - <<'PY'
+          page = open('src/page.html', encoding='utf-8').read()
+          open('page.js', 'w', encoding='utf-8').write(page[page.rindex('<script>') + 8:page.rindex('</script>')])
+          PY
+          node --check page.js
+      - name: The title is a Conventional Commit
+        # It becomes the commit on main, which the version and the notes are made from.
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$TITLE" > "$RUNNER_TEMP/title"
+          .githooks/commit-msg "$RUNNER_TEMP/title"
+
+  test:
+    name: Tests on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+          - name: Linux
+            os: ubuntu-24.04
+          # The only place where code of the Windows backend runs at all:
+          # its unit tests, without a monitor.
+          - name: Windows
+            os: windows-2025
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Tests
+        run: cargo test --locked
+
+  # Every system the releases are for, on a pull request: a change that
+  # breaks one of them is seen before it is merged, not at the release.
+  build:
+    name: Build
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml

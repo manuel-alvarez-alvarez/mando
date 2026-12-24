@@ -42,6 +42,17 @@ finger has dragged one.
   `switch`): the read is run, the write never. It changes what the owner
   hears: ask before trying it.
 
+- Releases (`docs/releases.md`): the installers' download, SHA-256 and
+  attestation checks ran on a Mac against a stand-in release, never
+  against a real one. No release has been made: release-please, the
+  attestation and the upload are written and have not run.
+- What did run on GitHub (2026-12-24, pull request 2): the build of all
+  five targets, and the unit tests on macOS, Linux and Windows. The
+  macOS arm64 program built there read the real monitor on the Mac, and
+  the Linux arm64 one read it on the Radxa (`mando status`). The unit
+  tests are the only code that ever ran on Windows: they need no monitor
+  and say nothing about the Windows backend reaching one.
+
 ## Never run at all
 
 - The Windows backend, `install.ps1`, `uninstall.ps1`.
