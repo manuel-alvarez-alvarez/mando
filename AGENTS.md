@@ -47,8 +47,9 @@ CONTRIBUTING.md           setup, branches and pull requests, Conventional Commit
 .githooks/commit-msg      refuses a commit message that is not a Conventional Commit
 install.sh, uninstall.sh  macOS and Linux: download or build, copy, service of the user
 install.ps1, uninstall.ps1  Windows: the same (never run)
-.github/workflows/test.yml      tests and script checks, on pull requests and on main
-.github/workflows/release.yml   builds on pull requests; release-please; the release's files
+.github/workflows/test.yml      tests, script checks and (pull requests) a build of every target
+.github/workflows/release.yml   on main only: release-please, and the release's files
+.github/workflows/build.yml     the build of every target, called by the two above
 release-please-config.json, .release-please-manifest.json   its settings and the last version
 src/
   main.rs                 command line, HTTP server, routes, who may connect

@@ -1,5 +1,6 @@
 # The checks of every pull request, and of main after every merge: the
-# scripts, the title, and the tests on each system. No monitor is needed.
+# scripts, the title, and the tests on each system. A pull request is also
+# built for every system the releases are for. No monitor is needed.
 #
 # Every action is pinned to a commit, not to a tag that can be moved.
 
@@ -86,3 +87,12 @@ jobs:
           rustup default stable
       - name: Tests
         run: cargo test --locked
+
+  # Every system the releases are for, on a pull request: a change that
+  # breaks one of them is seen before it is merged, not at the release.
+  build:
+    name: Build
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml

@@ -8,14 +8,19 @@ it exists and has not happened yet.
 
 ## How a release is made
 
-Everything is in `.github/workflows/release.yml`. The tests are apart, in
-`.github/workflows/test.yml`: on every pull request and on `main` after
-every merge they run the unit tests on macOS, Linux and Windows, run
-`shellcheck`, parse the PowerShell scripts and the page's script, and on a
-pull request refuse a title that is not a Conventional Commit.
+Three workflows in `.github/workflows/`:
 
-1. **Every pull request** builds the program for the five targets below,
-   so that a release is never the first time the program is built.
+| File | Runs | Does |
+| --- | --- | --- |
+| `test.yml` | on every pull request, and on `main` after every merge | unit tests on macOS, Linux and Windows; `shellcheck`; the PowerShell scripts and the page's script parse; on a pull request, the title is a Conventional Commit and the program is built for all five targets |
+| `release.yml` | on `main` only | release-please, and the files of a release |
+| `build.yml` | when one of the two calls it | builds and packs the five targets |
+
+The release workflow can write to the repository and sign attestations,
+so it never runs for a pull request.
+
+1. **Every pull request** builds the program for the five targets below
+   (`test.yml`), so that a release is never the first time it is built.
 2. **Every push to `main`** runs [release-please](https://github.com/googleapis/release-please).
    It keeps one pull request open, "chore(main): release X.Y.Z", with the
    next version in `Cargo.toml` and `Cargo.lock` and the notes in
@@ -23,7 +28,7 @@ pull request refuse a title that is not a Conventional Commit.
    the last number, `feat` the middle one, and before 1.0 a breaking change
    also the middle one.
 3. **Merging that pull request** is the release. release-please tags
-   `vX.Y.Z` and makes the GitHub release with the notes; the workflow then
+   `vX.Y.Z` and makes the GitHub release with the notes; `release.yml` then
    builds the programs, writes `SHA256SUMS`, attests the files and adds
    them to the release.
 
