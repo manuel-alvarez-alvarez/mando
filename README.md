@@ -2,19 +2,71 @@
 
 A remote control for your monitor, from any computer or phone at home.
 
+![The Screen view: two computers side by side, the keyboard and the sound with the laptop, and quick settings under the screen](docs/images/screen.png)
+
 `mando` (Spanish for "remote control") decides which computer is on which
-part of the screen, moves the keyboard and USB devices with it, and reads
-and changes every other setting of the monitor. It is one small program
-with a command line and a web page.
+part of the screen, moves the keyboard, the USB devices and the sound with
+it, and reads and changes every other setting of the monitor. It is one
+small program with a command line and a web page.
 
 It supports the **Philips Evnia 49M2C8900**. The monitor is recognized by
 the model it reports; other monitors can be added
 (`docs/adding-a-monitor.md`).
 
-## Install
+## Quick start
 
-The page, started with your session, for your user and with no
-administrator:
+On a Mac or a Linux computer that has a picture on the monitor:
+
+```
+curl -fsSL https://raw.githubusercontent.com/manuel-alvarez-alvarez/mando/main/install.sh | sh
+```
+
+Then open **http://localhost** on that computer. That is all: the page
+starts with your session from now on, for your user, and no administrator
+was asked.
+
+To use it from your phone and every other device at home, install it for
+your network instead, and open **https://mando.local** anywhere:
+
+```
+curl -fsSL https://raw.githubusercontent.com/manuel-alvarez-alvarez/mando/main/install.sh | sh -s -- --bind lan --https
+```
+
+The page has **no password**: with `--bind lan`, anyone on your network
+can change the monitor.
+
+To take it away again:
+
+```
+curl -fsSL https://raw.githubusercontent.com/manuel-alvarez-alvarez/mando/main/uninstall.sh | sh
+```
+
+The installer downloads the released program for your computer and
+installs it only if its SHA-256 is the one the release states. Rather
+read a script before running it? Clone the project and run `./install.sh`
+there; it does the same.
+
+## What it looks like
+
+| Every setting of the monitor, with a search | On a phone |
+| --- | --- |
+| ![The Settings view: the groups of settings at the left, and the picture settings with sliders, lists and switches](docs/images/settings.png) | <img src="docs/images/phone.png" width="260" alt="The Screen view on a phone: one computer on the whole screen and another in a corner"> |
+
+- **Screen**: Full, Split or Corner. Drag a computer onto any part of the
+  screen; tap a picture to send the keyboard to its computer. Where the
+  monitor can choose whose sound it plays, the sound goes with it.
+- **Quick settings**, under the screen: the settings you use most, as
+  tiles. Choose "Add settings", then drag a setting to its place; drag a
+  tile to move it, or back down to take it off. Every device shows the
+  same ones.
+- **Settings**: your computers (a name, the input of its picture, the USB
+  port of its keyboard), every setting of the monitor with a search, and
+  how to install the page as an app with its own icon.
+- Light and dark, and it installs as an app on a phone or a computer.
+
+## Install, in full
+
+From a copy of the project:
 
 ```
 ./install.sh                          # macOS and Linux; asks who may use the page
@@ -29,12 +81,11 @@ powershell -ExecutionPolicy Bypass -File install.ps1 [-Bind host|lan|all] [-Http
 powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-All]
 ```
 
-The scripts download the released program for your computer and install
-it only if its SHA-256 is the one the release states. Where GitHub's `gh`
-is installed and logged in, they also check GitHub's attestation that the
-project's release workflow built it. Where there is no release to
-download, they build the program from this source, which needs Rust
-(https://rustup.rs). More in `docs/releases.md`.
+Where GitHub's `gh` is installed and logged in, the scripts also check
+GitHub's attestation that the project's release workflow built the
+program. Where there is no release to download, they build the program
+from the source, which needs Rust (https://rustup.rs). More in
+`docs/releases.md`.
 
 | Option | Meaning |
 | --- | --- |
@@ -62,19 +113,6 @@ certificate, once. The page tells how under Settings, "Install as an app".
 
 On Linux a port under 1024 needs one command as administrator; the
 installer prints it, or choose other ports.
-
-## The page
-
-- **Screen**: Full, Split or Corner. Drag a computer onto any part of the
-  screen; tap a picture to send the keyboard to its computer. Where the
-  monitor can choose whose sound it plays, the sound goes with it.
-- **Quick settings**, under the screen: the settings you use most, as
-  tiles. Choose "Add settings", then drag a setting to its place; drag a
-  tile to move it, or back down to take it off. Every device shows the
-  same ones.
-- **Settings**: your computers (a name, the input of its picture, the USB
-  port of its keyboard), every setting of the monitor with a search, and
-  how to install the page as an app with its own icon.
 
 ## The command line
 
