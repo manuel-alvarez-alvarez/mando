@@ -186,43 +186,81 @@ fn read_idle(mut caller: &TcpStream, piece: &mut [u8], heard: &Heard, idle: Dura
     }
 }
 
-/// Inspects a complete HTTP request head (ending in `\r\n\r\n`) before it
-/// reaches `tiny_http`: rejects `Transfer-Encoding` (`411`), invalid or
-/// conflicting `Content-Length` (`400`), and any `Content-Length` over
-/// `MAX_BODY` (`413`).
+/// Inspects a complete HTTP request head (ending in `\r\n\r\n`) using the
+/// same line and `Content-Length` rules as `tiny_http 0.12`, rejecting
+/// anything the two would parse differently:
+/// - non-ASCII bytes or bare `\r` / `\n` (`400`)
+/// - malformed header lines or whitespace in a header name (`400`)
+/// - `Transfer-Encoding` (`411`) or `Connection: upgrade` (`400`)
+/// - `Content-Length` that is not one run of digits (no commas, no sign) or
+///   conflicting repeated `Content-Length` headers (`400`)
+/// - `Content-Length` over `MAX_BODY` (`413`)
 fn body_length(head: &[u8]) -> Result<usize, &'static str> {
-    let text = String::from_utf8_lossy(head);
+    if !head.is_ascii() {
+        return Err("400 Bad Request");
+    }
+    let Some(stripped) = head.strip_suffix(b"\r\n\r\n") else {
+        return Err("400 Bad Request");
+    };
+    let text = std::str::from_utf8(stripped).map_err(|_| "400 Bad Request")?;
+    let mut lines = text.split("\r\n");
+    let Some(first) = lines.next() else {
+        return Err("400 Bad Request");
+    };
+    if first.bytes().any(|byte| byte == b'\r' || byte == b'\n') {
+        return Err("400 Bad Request");
+    }
     let mut length: Option<usize> = None;
-    for line in text.split('\n').skip(1) {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.is_empty() {
-            break;
+    for line in lines {
+        if line.bytes().any(|byte| byte == b'\r' || byte == b'\n') {
+            return Err("400 Bad Request");
         }
-        let Some((name, value)) = line.split_once(':') else {
+        let trimmed = line.trim();
+        let Some((name, value)) = trimmed.split_once(':') else {
             return Err("400 Bad Request");
         };
         let name = name.trim();
+        if name.is_empty() || name.bytes().any(|byte| byte.is_ascii_whitespace()) {
+            return Err("400 Bad Request");
+        }
+        let value = value.trim();
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return Err("411 Length Required");
         }
+        if name.eq_ignore_ascii_case("connection") && value.to_ascii_lowercase().contains("upgrade") {
+            return Err("400 Bad Request");
+        }
         if name.eq_ignore_ascii_case("content-length") {
-            for part in value.split(',') {
-                let digits = part.trim();
-                if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err("400 Bad Request");
-                }
-                let parsed = match digits.parse::<usize>() {
-                    Ok(parsed) if parsed <= MAX_BODY => parsed,
-                    _ => return Err("413 Content Too Large"),
-                };
-                if length.is_some_and(|prev| prev != parsed) {
-                    return Err("400 Bad Request");
-                }
-                length = Some(parsed);
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err("400 Bad Request");
             }
+            let parsed = match value.parse::<usize>() {
+                Ok(parsed) if parsed <= MAX_BODY => parsed,
+                _ => return Err("413 Content Too Large"),
+            };
+            if length.is_some_and(|prev| prev != parsed) {
+                return Err("400 Bad Request");
+            }
+            length = Some(parsed);
         }
     }
     Ok(length.unwrap_or(0))
+}
+
+/// Closes the write side after sending a refusal and drains unread bytes for a
+/// short bounded time so the kernel does not send a TCP RST that could drop
+/// the refusal before the caller reads it.
+fn drain_after_refusal(caller: &TcpStream) {
+    let _ = caller.shutdown(Shutdown::Write);
+    let mut hears = Until(caller, Instant::now() + Duration::from_secs(1));
+    let mut scratch = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < 64 * 1024 {
+        match hears.read(&mut scratch) {
+            Ok(0) | Err(_) => break,
+            Ok(length) => drained += length,
+        }
+    }
 }
 
 fn head_end(bytes: &[u8]) -> Option<usize> {
@@ -369,9 +407,13 @@ impl Caller for TlsCaller<'_> {
 
     fn refuse(&mut self, status: &str) {
         let reply = short_reply(status);
-        let mut tls = self.tls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = tls.writer().write_all(reply.as_bytes());
-        let _ = flush(&mut tls, self.caller);
+        {
+            let mut tls = self.tls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = tls.writer().write_all(reply.as_bytes());
+            tls.send_close_notify();
+            let _ = flush(&mut tls, self.caller);
+        }
+        drain_after_refusal(self.caller);
     }
 }
 
@@ -398,8 +440,11 @@ impl Caller for PlainCaller<'_> {
 
     fn refuse(&mut self, status: &str) {
         let reply = short_reply(status);
-        let _one = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = (&*self.caller).write_all(reply.as_bytes());
+        {
+            let _one = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = (&*self.caller).write_all(reply.as_bytes());
+        }
+        drain_after_refusal(self.caller);
     }
 }
 
@@ -694,16 +739,39 @@ mod tests {
 
     #[test]
     fn oversized_heads_bodies_and_chunked_requests_are_refused_before_the_server() {
+        let smuggled = "GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 18446744073709551615\r\n\r\n";
+        let list_cl = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {0}, {0}\r\n\r\n{smuggled}",
+            smuggled.len()
+        );
+        let bare_lf = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: a\nContent-Length: {}\r\n\r\n{smuggled}",
+            smuggled.len()
+        );
+        let upgrade_cl = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nContent-Length: {}\r\n\r\n{smuggled}",
+            smuggled.len()
+        );
+        let big_body = format!(
+            "POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50000\r\n\r\n{}",
+            "b".repeat(50_000)
+        );
+        let big_head = format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\n\r\n", "a".repeat(MAX_HEAD + 4096));
         let cases: &[(&[u8], &str)] = &[
             // Huge Content-Length (including > isize::MAX on a GET) must never reach tiny_http.
             (b"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 18446744073709551615\r\n\r\n", "HTTP/1.1 413 "),
-            (b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50000\r\n\r\n", "HTTP/1.1 413 "),
+            (big_body.as_bytes(), "HTTP/1.1 413 "),
             (b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n", "HTTP/1.1 411 "),
             (b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nContent-Length: +5\r\n\r\n", "HTTP/1.1 400 "),
             (b"POST /api/kvm HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n", "HTTP/1.1 400 "),
+            // Parser-differential smuggling attempts must be refused with 400 and never reach tiny_http.
+            (list_cl.as_bytes(), "HTTP/1.1 400 "),
+            (bare_lf.as_bytes(), "HTTP/1.1 400 "),
+            (upgrade_cl.as_bytes(), "HTTP/1.1 400 "),
+            (b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Bad: a\rb\r\n\r\n", "HTTP/1.1 400 "),
+            (big_head.as_bytes(), "HTTP/1.1 431 "),
         ];
-        let big_head = format!("GET / HTTP/1.1\r\nHost: localhost\r\nX-Pad: {}\r\n\r\n", "a".repeat(MAX_HEAD));
-        for &(raw, expected) in cases.iter().chain(&[(big_head.as_bytes(), "HTTP/1.1 431 ")]) {
+        for &(raw, expected) in cases {
             let behind = TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let inner = behind.local_addr().unwrap().port();
             let (saw_tx, saw_rx) = std::sync::mpsc::channel();
@@ -720,9 +788,14 @@ mod tests {
             std::thread::spawn(move || {
                 let _ = pass_plain(caller, inner, Instant::now() + PATIENCE, PATIENCE, IDLE, Held::take().unwrap());
             });
-            let _ = client.write_all(raw);
+            let mut writer = client.try_clone().unwrap();
+            let payload = raw.to_vec();
+            std::thread::spawn(move || {
+                let _ = writer.write_all(&payload);
+                let _ = writer.shutdown(Shutdown::Write);
+            });
             let mut reply = String::new();
-            let _ = client.read_to_string(&mut reply);
+            client.read_to_string(&mut reply).unwrap();
             assert!(reply.starts_with(expected), "expected {expected}, got {reply:?}");
             assert_eq!(saw_rx.recv_timeout(Duration::from_secs(2)).unwrap(), 0, "rejected request reached the server behind");
         }

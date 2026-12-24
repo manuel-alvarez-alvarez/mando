@@ -58,12 +58,14 @@ temporary servers and a scratch home, reads only:
 - On macOS and Linux, `front.rs` stands in front of both plain HTTP and
   `--https`, buffering each complete request (head up to 16 KiB, else
   `431`; body up to 16 KiB, else `413`; `411` for `Transfer-Encoding`;
-  `400` for invalid/conflicting `Content-Length`) within a 10-second whole
-  limit per request before forwarding to `tiny_http`, and dropping
-  connections after 60 seconds of silence between requests (`IDLE`) while
-  open event streams stay open via 10-second server writes (unit tests and
-  live scratch server on macOS, including `Content-Length` over
-  `isize::MAX` and dripped bodies/second heads).
+  `400` for non-ASCII, bare `\r`/`\n`, `Connection: upgrade`, or
+  non-digit/conflicting `Content-Length`) within a 10-second whole limit
+  per request before forwarding to `tiny_http`, and dropping connections
+  after 60 seconds of silence between requests (`IDLE`) while open event
+  streams stay open via 10-second server writes (unit tests and live
+  scratch server on macOS, including `Content-Length` over `isize::MAX`,
+  comma-list `Content-Length`, bare `\n` and `Connection: upgrade`
+  smuggling attempts, and dripped bodies/second heads).
 - Config folders created by the program are mode 0700 and `computers.json`
   / `dashboard.json` are written atomically with mode 0600 under a
   process lock, following an existing symlink (unit tests on macOS).
@@ -85,11 +87,11 @@ Left as it is, for the owner to weigh:
 - An admitted caller can still occupy up to 128 `CALLERS` slots on macOS
   and Linux by keeping connections active (sending a valid request before
   the 60-second `IDLE` limit or opening event streams).
-- On a multi-user Linux host, the inner `tiny_http` loopback port behind
-  `front.rs` is still reachable directly by other local users on
-  `127.0.0.1`, bypassing `front.rs`.
+- On macOS and Linux, any local process on the computer can still reach
+  the inner `tiny_http` loopback port directly on `127.0.0.1`, bypassing
+  `front.rs` (*inferred* from `Server::http(("127.0.0.1", 0))`, not run).
 - On Windows (where `front.rs` is not compiled, never run) and on the
-  inner loopback port on multi-user Linux, `tiny_http 0.12` runs directly
+  inner loopback port on macOS and Linux, `tiny_http 0.12` runs directly
   without connection caps, timeouts or a `Content-Length` limit. *Read*
   from `tiny_http 0.12.0` (`util/equal_reader.rs:62`, not run): when
   dropping any request whose stated `Content-Length` is over 1 KiB and

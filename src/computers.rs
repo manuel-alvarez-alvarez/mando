@@ -111,6 +111,27 @@ pub fn ensure_folder(folder: &Path) -> io::Result<()> {
 
 static SAVING: Mutex<()> = Mutex::new(());
 
+/// Removes leftover `.{name}.tmp-*` siblings older than `cutoff` from a
+/// previous run that was killed before `rename`.
+fn sweep_temps(folder: &Path, name: &str, cutoff: std::time::Duration) {
+    let prefix = format!(".{name}.tmp-");
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !file_name.starts_with(&prefix) {
+            continue;
+        }
+        let old = entry.metadata().ok().and_then(|meta| meta.modified().ok()).and_then(|time| time.elapsed().ok()).is_some_and(|age| age >= cutoff);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Writes `content` to `path` via a sibling temporary file and rename,
 /// serialized inside this process so concurrent saves cannot interleave and
 /// a half-written file never replaces the kept one. An existing symbolic link
@@ -126,10 +147,11 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
         _ => path.to_path_buf(),
     };
     let folder = target.parent().filter(|parent| !parent.as_os_str().is_empty());
+    let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("config");
     if let Some(folder) = folder {
         ensure_folder(folder)?;
+        sweep_temps(folder, name, std::time::Duration::from_secs(3600));
     }
-    let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("config");
     let temp = target.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
     let _ = std::fs::remove_file(&temp);
     let mut options = std::fs::OpenOptions::new();
@@ -242,6 +264,11 @@ mod tests {
         save(Some(&link), &defaults()).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(load(Some(&target)), defaults());
+        // Old leftover temp files from a killed run are cleaned up; fresh ones are left alone.
+        let stale = folder.join(".real.json.tmp-99999");
+        std::fs::write(&stale, "partial").unwrap();
+        sweep_temps(&folder, "real.json", std::time::Duration::ZERO);
+        assert!(!stale.exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

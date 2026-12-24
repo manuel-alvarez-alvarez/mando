@@ -194,9 +194,14 @@ forwarded request or a write from the server resets it, so an open stream
 of events stays open while silent connections end). Before forwarding any
 request to `tiny_http`, `front.rs` buffers its whole head (up to 16 KiB,
 else `431`) and body (up to 16 KiB, else `413`; `411` for
-`Transfer-Encoding`, `400` for an invalid or conflicting
-`Content-Length`), so workers never block on a slow caller and never see
-an oversized `Content-Length`. A caller that ends its side after a request
+`Transfer-Encoding`; `400` for non-ASCII, bare `\r`/`\n`,
+`Connection: upgrade`, or a `Content-Length` that is not one run of
+digits or conflicts with another), using the same line and length rules
+as `tiny_http` so workers never block on a slow caller and never see an
+oversized `Content-Length`. Because `front.rs` buffers the body before
+forwarding, `curl` with a body over 1 KiB waits one second for
+`100 Continue` unless `-H 'Expect:'` is passed (browsers do not send
+`Expect`). A caller that ends its side after a request
 still gets the answer: only the way to the server is closed then.
 
 `Sec-Fetch-Site` is sent by browsers only over HTTPS or to `localhost`.
@@ -214,8 +219,11 @@ kind needs no more than to open the file, for reading too. A folder that the pro
 computers or the dashboard) is 0700; one that was there keeps its mode.
 `computers.json` and `dashboard.json` are written through a sibling
 temporary file (mode 0600) and renamed into place under a lock of this
-process (following an existing symbolic link so the link is kept; a CLI
-edit beside a running server is still last-write-wins, without tearing).
+process (following an existing symbolic link so the link is kept, which
+places the temporary file beside the link's target so the rename stays
+atomic; leftover temporary files older than an hour from a killed run are
+removed on later saves, and a CLI edit beside a running server is still
+last-write-wins without tearing).
 
 The port may be left out of `Host` when it is the scheme's own (80, 443).
 
