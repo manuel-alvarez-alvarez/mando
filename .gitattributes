@@ -1,0 +1,4 @@
+# The PowerShell scripts are for Windows: its line endings, whatever system checks them out.
+*.ps1 text eol=crlf
+*.sh text eol=lf
+.githooks/* text eol=lf
