@@ -42,6 +42,11 @@ finger has dragged one.
   `switch`): the read is run, the write never. It changes what the owner
   hears: ask before trying it.
 
+- Releases (`docs/releases.md`): the installers' download, SHA-256 and
+  attestation checks ran on a Mac against a stand-in release, never
+  against a real one. No release has been made: release-please, the
+  attestation and the upload are written and have not run.
+
 ## Never run at all
 
 - The Windows backend, `install.ps1`, `uninstall.ps1`.

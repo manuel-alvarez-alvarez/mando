@@ -25,12 +25,16 @@ administrator:
 Windows (written, never run; no HTTPS there):
 
 ```
-powershell -ExecutionPolicy Bypass -File install.ps1 [-Bind host|lan|all] [-HttpPort N]
+powershell -ExecutionPolicy Bypass -File install.ps1 [-Bind host|lan|all] [-HttpPort N] [-Version V] [-FromSource] [-Attestation auto|require|skip]
 powershell -ExecutionPolicy Bypass -File uninstall.ps1 [-All]
 ```
 
-The scripts build the program from this source, so Rust is needed
-(https://rustup.rs).
+The scripts download the released program for your computer and install
+it only if its SHA-256 is the one the release states. Where GitHub's `gh`
+is installed and logged in, they also check GitHub's attestation that the
+project's release workflow built it. Where there is no release to
+download, they build the program from this source, which needs Rust
+(https://rustup.rs). More in `docs/releases.md`.
 
 | Option | Meaning |
 | --- | --- |
@@ -40,6 +44,9 @@ The scripts build the program from this source, so Rust is needed
 | `--https` | HTTPS with a certificate this computer makes; plain HTTP then leads to it |
 | `--http-port N` | in place of 80 |
 | `--https-port N` | in place of 443; turns `--https` on |
+| `--version V` | that release in place of the latest |
+| `--from-source` | build from this source, download nothing |
+| `--attestation auto\|require\|skip` | the attestation: checked where `gh` is (default), a condition of the install, or left out |
 
 The page uses the ports of the web, 80 and 443, so its address needs no
 port: `http://mando.local`, or `https://mando.local` with `--https`. The

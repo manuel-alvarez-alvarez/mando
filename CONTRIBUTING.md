@@ -14,6 +14,7 @@ it shows.
 | Rust, stable (1.100 is what the project is built with) | everything | `rustup` or Homebrew |
 | A C compiler | the HTTPS crates (`ring`) | Xcode command line tools; `build-essential` on Linux |
 | `shellcheck` | `install.sh`, `uninstall.sh`, the hook | |
+| `actionlint` | `.github/workflows/` | only if you change the workflow |
 | Node.js | `node --check` on the page's script | no packages are installed |
 | Chrome | testing the page headless | optional |
 | The Windows target | checking that Windows still compiles | `rustup target add x86_64-pc-windows-gnu` |
@@ -82,6 +83,18 @@ branch and a pull request.
    *read* from the maker's program, or *inferred*. Say what was not run.
 5. The pull request is squash-merged once the checks above pass and it
    has been reviewed. Delete the branch after.
+
+GitHub builds every pull request for all five targets, runs the tests,
+and refuses a title that is not a Conventional Commit.
+
+## Releases
+
+Nobody tags or uploads by hand. After each merge, release-please updates
+a pull request named "chore(main): release X.Y.Z" with the next version
+and the notes, both made from the commit messages; that is why the
+messages matter. Merging it makes the release and its files. Do not edit
+the version in `Cargo.toml` or `CHANGELOG.md` yourself. The whole of it
+is in `docs/releases.md`.
 
 One pull request does one thing. A new monitor, a new setting and a
 page redesign are three pull requests.

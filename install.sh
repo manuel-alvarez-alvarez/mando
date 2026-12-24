@@ -1,6 +1,7 @@
 #!/bin/sh
-# Installs mando for your user on macOS or Linux: gets the program,
-# puts it in ~/.local/bin and makes the page start with your session
+# Installs mando for your user on macOS or Linux: gets the program
+# (the released one, checked; or built from this source), puts it in
+# ~/.local/bin and makes the page start with your session
 # (a LaunchAgent on macOS, a systemd unit of your user on Linux).
 # No administrator is asked. uninstall.sh takes all of it away again.
 
@@ -10,10 +11,16 @@ BIND=ask
 HTTPS=no
 HTTP_PORT=80
 HTTPS_PORT=443
+SOURCE=no
+VERSION=latest
+ATTESTATION=auto
+# Where the releases are. Another value is for a copy of the project.
+REPO=${MANDO_REPO:-manuel-alvarez-alvarez/mando}
 
 usage() {
     cat <<'USAGE'
 usage: ./install.sh [--bind host|lan|all] [--https] [--http-port N] [--https-port N]
+                    [--version V] [--from-source] [--attestation auto|require|skip]
 
   --bind host      the page for this computer alone
   --bind lan       also for the devices of your local network
@@ -24,6 +31,18 @@ usage: ./install.sh [--bind host|lan|all] [--https] [--http-port N] [--https-por
                    makes; plain HTTP then leads to it
   --http-port N    in place of 80
   --https-port N   in place of 443; turns --https on
+
+The program is the released one for this computer, downloaded from GitHub
+and installed only if its SHA-256 is the one the release states. Where
+there is none to download, it is built from this source.
+
+  --version V      that release (0.2.0 or v0.2.0) in place of the latest
+  --from-source    build from this source, download nothing
+  --attestation    GitHub's signed statement that the program was built by
+                   the project's release workflow:
+                     auto     checked where GitHub's gh is here and logged in
+                     require  no install without that check
+                     skip     the SHA-256 alone
 
 To take it away: ./uninstall.sh
 USAGE
@@ -61,6 +80,22 @@ while [ $# -gt 0 ]; do
             shift
             ;;
         --https) HTTPS=yes ;;
+        --from-source) SOURCE=yes ;;
+        --version)
+            case "${2:-}" in
+                '' | *[!0-9A-Za-z.-]*) echo "--version takes a version, like 0.2.0" >&2; exit 2 ;;
+                v*) VERSION=$2 ;;
+                *) VERSION="v$2" ;;
+            esac
+            shift
+            ;;
+        --attestation)
+            case "${2:-}" in
+                auto | require | skip) ATTESTATION=$2 ;;
+                *) echo "--attestation takes auto, require or skip" >&2; exit 2 ;;
+            esac
+            shift
+            ;;
         -h | --help) usage; exit 0 ;;
         *) usage >&2; exit 2 ;;
     esac
@@ -294,10 +329,128 @@ address() {
     fi
 }
 
-# ---- Where the program comes from. Today: built from this source. Later: a
-# release downloaded from GitHub, with its attestation checked before
-# anything is installed (`gh attestation verify`). Whatever the way, this
-# step leaves the path of a program that runs in BUILT, or stops.
+# ---- Where the program comes from: the release for this computer, or this
+# source. Whatever the way, the step leaves the path of a program that runs
+# in BUILT, or stops.
+#
+# A downloaded program is installed only if its SHA-256 is the one in the
+# SHA256SUMS of its release. That catches a damaged or swapped file; it does
+# not catch someone who can change the release itself, since the sums come
+# from the same place. The attestation does: it is signed by GitHub for the
+# release workflow of the project, on its main branch, and `gh` checks it
+# against keys that the release does not hold.
+
+# The name of the released program for this computer.
+target() {
+    case "$(uname -s) $(uname -m)" in
+        'Darwin arm64') echo aarch64-apple-darwin ;;
+        'Darwin x86_64') echo x86_64-apple-darwin ;;
+        'Linux x86_64') echo x86_64-unknown-linux-gnu ;;
+        'Linux aarch64' | 'Linux arm64') echo aarch64-unknown-linux-gnu ;;
+        *) return 1 ;;
+    esac
+}
+
+# Over HTTPS and nothing else, also where the address leads on.
+fetch() {
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 2 -m 300 -o "$2" "$1"
+}
+
+sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    else
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    fi
+}
+
+# The tag of the newest release: where the address of "latest" leads.
+latest() {
+    led=$(curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -m 20 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null) || return 1
+    case "$led" in
+        */releases/tag/v[0-9]*) printf '%s' "${led##*/}" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Checks the attestation of a downloaded file, or stops. Leaves in ATTESTED
+# what was done, for the line that tells it.
+attest() {
+    ATTESTED='its attestation was not asked for'
+    [ "$ATTESTATION" = skip ] && return 0
+    if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+        if [ "$ATTESTATION" = require ]; then
+            fail "The attestation cannot be checked: that takes GitHub's gh, logged in."
+            then_ "Install it from https://cli.github.com and run \`gh auth login\`."
+            stop
+        fi
+        ATTESTED="its attestation was not checked, which takes GitHub's gh, logged in"
+        return 0
+    fi
+    if ! work "Checking its attestation" gh attestation verify "$1" --repo "$REPO" \
+        --signer-workflow "$REPO/.github/workflows/release.yml" --source-ref refs/heads/main --deny-self-hosted-runners; then
+        fail "GitHub does not attest that this program was built by the project. Nothing is installed."
+        then_ "$(printf '%s\n' "$SAID" | tail -n 6)"
+        then_ "A release of a private project may have no attestation: --attestation skip
+installs on the SHA-256 alone, and --from-source builds it here."
+        stop
+    fi
+    ATTESTED='GitHub attests that the release workflow of the project built it'
+}
+
+# NO_RELEASE says why, when there is nothing to download.
+program_from_release() {
+    if ! goal=$(target); then
+        NO_RELEASE="no program is released for this kind of computer ($(uname -sm))"
+        return 1
+    fi
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+        NO_RELEASE='neither sha256sum nor shasum is here to check a download'
+        return 1
+    fi
+    tag=$VERSION
+    if [ "$tag" = latest ] && ! tag=$(latest); then
+        NO_RELEASE="GitHub shows no release of $REPO"
+        return 1
+    fi
+    packed="mando-$goal.tar.gz"
+    from="https://github.com/$REPO/releases/download/$tag"
+    FETCHED=$(mktemp -d "${TMPDIR:-/tmp}/mando.XXXXXX")
+    trap 'rm -rf "$FETCHED"' EXIT
+    if ! work "Downloading mando $tag" fetch "$from/$packed" "$FETCHED/$packed"; then
+        NO_RELEASE="the release $tag has no program for this computer ($packed)"
+        return 1
+    fi
+    # From here on a download exists: whatever is wrong with it stops the
+    # install. It is never a reason to go on another way without a word.
+    if ! fetch "$from/SHA256SUMS" "$FETCHED/SHA256SUMS" 2>/dev/null; then
+        fail "The release $tag does not state the SHA-256 of its files. Nothing is installed."
+        then_ "A release that is being made has them a few minutes later: try again,
+or build it here with --from-source."
+        stop
+    fi
+    stated=$(awk -v name="$packed" '$2 == name || $2 == "*" name { print $1 }' "$FETCHED/SHA256SUMS")
+    has=$(sha256 "$FETCHED/$packed")
+    case "$stated" in
+        *[!0-9a-f]* | '') stated='' ;;
+    esac
+    if [ ${#stated} -ne 64 ] || [ "$stated" != "$has" ]; then
+        fail "The download is not the released program: its SHA-256 differs. Nothing is installed."
+        then_ "the release states  ${stated:-nothing that is a SHA-256 for $packed}
+the download has    $has"
+        stop
+    fi
+    attest "$FETCHED/$packed"
+    # Only the program is taken out, whatever else the file may hold.
+    if ! tar -xzf "$FETCHED/$packed" -C "$FETCHED" mando 2>/dev/null || [ ! -x "$FETCHED/mando" ]; then
+        fail "The download holds no program. Nothing is installed."
+        stop
+    fi
+    BUILT="$FETCHED/mando"
+    done_ "mando $tag is downloaded, and its SHA-256 is the released one"
+    then_ "$has
+$ATTESTED"
+}
 
 program_from_source() {
     CARGO=$(command -v cargo 2>/dev/null || true)
@@ -330,7 +483,13 @@ command -v curl >/dev/null 2>&1 || {
     stop
 }
 
-program_from_source
+if [ "$SOURCE" = yes ]; then
+    program_from_source
+elif ! program_from_release; then
+    warn "No released program to download: $NO_RELEASE."
+    then_ "It is built from this source instead."
+    program_from_source
+fi
 
 if shown=$("$BUILT" status 2>&1); then
     input=$(printf '%s' "$shown" | sed -n 's/.*"main":"\([^"]*\)".*/\1/p')
