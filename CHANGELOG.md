@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/manuel-alvarez-alvarez/mando/compare/v0.1.1...v0.1.2) (2026-12-24)
+
+
+### Performance Improvements
+
+* **server:** serve several devices at once and push the state ([#10](https://github.com/manuel-alvarez-alvarez/mando/issues/10)) ([7f793ee](https://github.com/manuel-alvarez-alvarez/mando/commit/7f793ee417412b87858599f927eb5420f792064c))
+
 ## [0.1.1](https://github.com/manuel-alvarez-alvarez/mando/compare/v0.1.0...v0.1.1) (2026-12-24)
 
 
