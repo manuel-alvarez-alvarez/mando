@@ -11,9 +11,9 @@ small program with a command line and a web page.
 
 ## Supported monitors
 
-| Monitor | Divide the screen | Keyboard and USB | Sound | Settings | Tried on |
-| --- | --- | --- | --- | --- | --- |
-| Philips Evnia 49M2C8900 | Full, Split, Corner (3 sizes, 4 corners) | USB-C or USB upstream | follows the computer; written, not yet verified | all 78 | macOS and Linux |
+| Monitor | Divide the screen | Keyboard and USB | Sound | Settings |
+| --- | --- | --- | --- | --- |
+| Philips Evnia 49M2C8900 | Full, Split, Corner (3 sizes, 4 corners) | USB-C or USB upstream | follows the computer | all 78 |
 
 The monitor is recognized by the model it reports, so nothing is chosen
 by hand. A monitor that is not in the table is not touched: `mando` sends
@@ -83,7 +83,7 @@ From a copy of the project:
 ./uninstall.sh                        # --all also removes your computers list and the certificate
 ```
 
-Windows (written, never run; no HTTPS there):
+Windows (experimental; no HTTPS there):
 
 ```
 powershell -ExecutionPolicy Bypass -File install.ps1 [-Bind host|lan|all] [-HttpPort N] [-Version V] [-FromSource] [-Attestation auto|require|skip]
@@ -147,17 +147,40 @@ with the value read back, so a refused change shows as the old value.
 ## What it needs
 
 A live picture link from the computer that runs `mando` to the monitor:
-the control channel (DDC/CI) is inside the video cable. The monitor also
-listens on an input it is not showing, so a small always-on board on a
-spare HDMI input can serve the page for every device.
+the control channel (DDC/CI) is inside the video cable.
 
-| System | State | Released program |
+| System | Support | Released program |
 | --- | --- | --- |
-| macOS, Apple silicon | works | yes |
-| macOS, Intel | built; never run | yes |
-| Linux, 64-bit ARM | works on one board, a Radxa Zero 3W over HDMI (`docs/platforms.md`) | yes |
-| Linux, 64-bit PC | built; never run with a monitor | yes |
-| Windows, 64-bit PC | built; never run | yes |
+| macOS, Apple silicon and Intel | yes | yes |
+| Linux, 64-bit ARM and PC | yes | yes |
+| Windows, 64-bit PC | experimental | yes |
+
+Details for each system, and what is known to work, are in
+[`docs/platforms.md`](docs/platforms.md) and [`docs/status.md`](docs/status.md).
+
+## An always-on remote
+
+A monitor listens for commands on every input, also on one it is not
+showing. So the computer that runs `mando` does not have to be one of the
+computers you work on.
+
+The setup this project grew up with: a **Radxa Zero 3W**, a board the size
+of a stick of gum, plugged into a spare HDMI input of the monitor and
+powered over USB. It runs nothing but `mando`:
+
+```
+./install.sh --bind lan --https
+```
+
+From then on **https://mando.local** answers on the home network at any
+hour, whichever computers are on, asleep or unplugged, and whichever
+input the monitor shows. A phone on the sofa, the laptop, the desktop:
+they all open the same page and see the same computers and the same quick
+settings, because the board keeps them.
+
+Any small Linux board with a video output should do. What it takes to
+prepare one (the Radxa needed one small change to reach the control
+channel over its HDMI port) is in [`docs/platforms.md`](docs/platforms.md).
 
 ## More
 
