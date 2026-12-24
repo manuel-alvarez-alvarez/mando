@@ -139,6 +139,12 @@ pub fn answer_for(own: Vec<Ipv4Addr>) -> io::Result<()> {
                 continue;
             };
             let direct = from.port() != PORT;
+            // A direct answer goes to the address the question names as its
+            // own, which anyone can write: only to one of a local network,
+            // so that this program sends nothing to a stranger for another.
+            if direct && !(from.ip().is_private() || from.ip().is_link_local() || from.ip().is_loopback()) {
+                continue;
+            }
             let reply = answer(question, &kinds, end, address, direct);
             if direct {
                 let _ = hears.send_to(&reply, from);

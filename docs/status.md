@@ -21,6 +21,67 @@ Chrome against a test server on the Mac. No tile's control was used to
 change a setting there (it is the same code as a row of Settings), and no
 finger has dragged one.
 
+## The security review of 2026-12-24
+
+What it changed is in `docs/architecture.md` ("Who may connect",
+"HTTPS") and `docs/releases.md`. What was run, all on the Mac with
+temporary servers and a scratch home, reads only:
+
+- HTTPS on the new TLS (`rustls` 0.23 in `front.rs`): the certificate
+  checked with `curl` and `openssl` under TLS 1.2 and 1.3, TLS 1.1
+  refused; the page whole 20 times of 20, a read 40 of 40, two requests
+  on one connection, the stream of events, the state of the real
+  monitor; plain HTTP on either port sent to HTTPS.
+- The page in headless Chrome under its new `Content-Security-Policy`:
+  it drew the computers it had asked the server for.
+- A request marked as of another site, another `Host`, and a `POST`
+  without `X-Mando`: refused. 70 streams of events at once: 8 got a
+  `503` (two older ones were still counted), the rest of the server
+  answered meanwhile, and the threads were given back after.
+- A caller that says nothing, or half a request, on the HTTPS ports:
+  let go after 10 seconds. A handshake sent a byte every 3 seconds was
+  at first not let go (the review of the change found it); with the fix
+  it is closed at 10 seconds, on a temporary server and in a unit test.
+- A caller that ends its TLS and sends 10,000 more bytes in the same
+  piece: at first it kept a thread at full work and its place among the
+  128 for ever (the review of the pull request found it). With the fix
+  the server was idle after 5 of them and answered the next request, on
+  a temporary server and in a unit test.
+- A caller that sends a request and ends its side at once, by the end of
+  TLS or of the connection: at first it got no answer (the same review).
+  With the fix the page came whole 10 times of 10 each way, on a
+  temporary server; the end of TLS also in a unit test.
+- `cargo audit`: no known flaw in the crates (three before, all from the
+  TLS of `tiny_http`).
+
+Not run: the new TLS from a phone or a browser other than Chrome, on
+Linux or on the Radxa (it is built there, not here); the limit of 128
+connections; a page that stops reading its stream, other than in a unit
+test; the direct mDNS reply, refused to an asker beyond the local
+network, which was never verified before either.
+
+Left as it is, for the owner to weigh:
+
+- After its handshake a connection over HTTPS may stay silent without
+  limit, so 128 of them keep everyone else out; and over plain HTTP a
+  page that stops reading keeps its place among the 64 streams until its
+  connection dies. Both need a caller that is admitted.
+
+- No password with `--bind lan` and `all` (question 5 below): whoever is
+  admitted can change every setting, `factory-reset` included.
+- The certificate authority of `--https` can sign for any name. Who reads
+  `authority.key` (mode 0600, the owner's files) can pass for any site to
+  the devices that trust it. It could be limited to `.local` names and
+  local addresses (name constraints); devices that trust the present one
+  would have to trust a new one, and `--bind all` with a public address
+  would not fit.
+- With `--attestation auto` (the default) and no `gh`, a download is
+  installed on its SHA-256 alone, which someone who can change the
+  release can also change.
+- Nothing checks the crates for known flaws by itself: `cargo audit` is
+  run by hand. Dependabot proposes newer crates, but could not have
+  fixed a crate that pins an old one.
+
 ## Written and not verified on the real monitor
 
 - The fix for "keyboard moved, picture stayed" (skip a KVM write that

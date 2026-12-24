@@ -35,8 +35,8 @@ same computer, the other display also receives that probe read.
 
 **`main.rs`**: `open()` returns `(Box<dyn Link>, &'static Profile)`.
 `channel()` holds a lock so that one command at a time reaches the monitor:
-a mutex inside the process and a lock file (`mando.lock` in the temporary
-folder) between processes. Two programs talking at once get each other's
+a mutex inside the process and a lock file (`mando.lock` in the
+configuration folder) between processes. Two programs talking at once get each other's
 replies. `profile()` must not be called while the channel is held.
 
 ## Settings
@@ -164,7 +164,43 @@ browser of someone at home (DNS rebinding and cross-site requests):
 
 - the `Host` must be `localhost`, an address written as numbers, or this
   computer's name with or without `.local`;
-- a `POST` needs the `X-Mando` header and a matching `Origin`.
+- a `POST` needs the `X-Mando` header and a matching `Origin`;
+- a request to `/api/` that a browser marks as coming from another site
+  (`Sec-Fetch-Site` other than `same-origin` or `none`) is refused, also a
+  read: its answer could not be read there, but the request alone would
+  make the monitor be read or hold a stream of events open;
+- every answer forbids showing the page in a frame (`X-Frame-Options`,
+  `frame-ancestors 'none'`), where a click could be led onto one of its
+  buttons, and its `Content-Security-Policy` lets the page load and call
+  nothing but this server. The page's script and style are in the page
+  itself, so the policy has to allow inline ones.
+
+What a caller that is admitted can do to the server itself is bounded: 64
+streams of events at a time (`MOST_STREAMS`; the next gets a `503`), each
+with a thread and a queue of 32 lines, so that a page that stops reading
+is let go and holds neither the other pages nor a change. With `--https`,
+128 connections at a time on the two ports together (`CALLERS` in
+`front.rs`), 10 seconds for the whole of a handshake or of the head of a
+plain request (`Until`: a byte now and then does not extend it, and the
+wait for the first byte is part of it), and 30 seconds for an answer to be
+taken. A caller that ends its side after a request still gets the answer:
+only the way to the server is closed then. After the handshake a caller may stay
+silent without limit, as a page that listens does: 128 idle connections
+still keep everyone else out.
+
+`Sec-Fetch-Site` is sent by browsers only over HTTPS or to `localhost`.
+Over plain HTTP with `--bind lan` or `all`, under a name or an address of
+the network, a read from another site is therefore not refused; a `POST`
+is, by the header and the origin.
+
+One command at a time goes to the monitor, also between two copies of the
+program: a lock on the file `mando.lock` in the configuration folder
+(`channel` in `main.rs`). Not in the folder of temporary files, which on
+Linux every user writes to: there another user could hold the lock for
+ever, or put a link in its place. The protection rests on the mode of the
+file, 0600, which is forced also on one that was there: a lock of this
+kind needs no more than to open the file, for reading too. A folder that
+the lock makes is 0700; one that was there keeps its mode.
 
 The port may be left out of `Host` when it is the scheme's own (80, 443).
 
@@ -188,29 +224,35 @@ the network, and itself). The direct reply to an asker that is not a
 multicast DNS program (a question from another port than 5353) got no
 answer in one try with a script and is not verified. A resolver keeps an
 answer for two minutes: after the server moves to another computer, the
-old address is used that long.
+old address is used that long. A direct reply goes only to an asker with
+an address of a local network: the address of a question can be written
+by anyone, and the program answers no stranger in another's name.
 
 ## HTTPS (`tls.rs`, not on Windows)
 
 `serve --https` serves HTTPS on the HTTPS port and sends plain HTTP on to
 it. `front.rs` holds both ports. On the HTTPS port, a connection that
-starts with a TLS handshake is passed to the real server, which listens on
-a loopback port of its own. A plain HTTP request, on the HTTP port or on
+starts with a TLS handshake is answered in TLS there (`rustls`, TLS 1.2
+and 1.3), and its content is passed in the clear to the real server, which
+listens on a loopback port of its own. A plain HTTP request, on the HTTP port or on
 the HTTPS port, gets a `307` to the same name and path with `https://` and
 the HTTPS port, but only under a name the `Door` knows and only for the
 port it came to (no open redirect).
 Because the real server then sees every caller as loopback, `front.rs`
 applies `Door::admits` itself. The computer keeps a
 certificate authority of its own (`authority.crt`, `authority.key` with
-mode 0600) in the configuration folder, or in the folder named by
+mode 0600, forced at each start also on a key that was there) in the configuration folder, or in the folder named by
 `MANDO_TLS`. At each start it signs a certificate (800 days; Apple refuses
 more than 825) for `localhost`, the computer's name with and without
 `.local`, and every IPv4 address the system lists. A device trusts the
 authority once; the page explains how under Settings, "Install as an app".
 An address that changes needs a restart.
 
-Built with `tiny_http`'s `ssl-rustls` feature and `rcgen`. Both compile C
-code (`ring`), so they are target-gated out of the Windows build.
+Built with `rustls` and `rcgen`. Both compile C code (`ring`), so they are
+target-gated out of the Windows build. The TLS is not the one of
+`tiny_http` (its `ssl-rustls` feature): that one is pinned to a `rustls`
+of 2023 with known flaws (RUSTSEC-2024-0336: a caller could make a
+connection spin for ever), and `cargo audit` is clean without it.
 
 ## The page (`page.html`)
 

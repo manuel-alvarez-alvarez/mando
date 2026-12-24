@@ -11,10 +11,11 @@ tiny_http = "0.12"
 serde_json = "1"
 
 [target.'cfg(not(windows))'.dependencies]
-# The page over HTTPS: the server's side of it, and the certificates this
-# computer makes for itself. Both build C code, which the Windows backend,
-# never run, is spared.
-tiny_http = { version = "0.12", features = ["ssl-rustls"] }
+# The page over HTTPS: the TLS of it, and the certificates this computer
+# makes for itself. Both build C code (`ring`), which the Windows backend,
+# never run, is spared. Not the TLS of `tiny_http`: that one is pinned to a
+# rustls of 2023 with known flaws (RUSTSEC-2024-0336).
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.14", features = ["x509-parser"] }
 # The port of multicast DNS, shared with the system's own answerer.
 socket2 = { version = "0.6", features = ["all"] }

@@ -84,9 +84,39 @@ static CHANNEL: Mutex<()> = Mutex::new(());
 fn channel() -> (std::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
     let one = CHANNEL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     // A lock on a file is let go when the file closes, also when the program dies.
-    let file = std::fs::File::create(std::env::temp_dir().join("mando.lock")).ok();
-    let file = file.filter(|file| file.lock().is_ok());
+    let file = lock_file().filter(|file| file.lock().is_ok());
     (one, file)
+}
+
+/// The file whose lock is the monitor's, in the folder of the program in
+/// the user's configuration. Not in the folder of temporary files, which
+/// on some systems every user writes to: there another user could hold the
+/// lock for ever, or put a link in its place for this program to write
+/// through. The file is opened as it is, and nothing is written to it.
+///
+/// The file is for its owner alone (mode 0600), also one that was there:
+/// a lock of this kind needs no more than to open the file, for reading
+/// too, so a file that others can read is one that others can hold.
+fn lock_file() -> Option<std::fs::File> {
+    let folder = computers::folder()?;
+    let mut make = std::fs::DirBuilder::new();
+    make.recursive(true);
+    // A folder that this makes is the owner's alone too; one that is there stays as it is.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(&folder).ok()?;
+    lock_in(&folder)
+}
+
+fn lock_in(folder: &std::path::Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(folder.join("mando.lock")).ok()?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600)).ok()?;
+    Some(file)
 }
 
 fn bad(message: String) -> io::Error {
@@ -255,7 +285,19 @@ fn shown(link: &mut dyn Link, profile: &Profile) -> Value {
 /// `/api/events`. One thread reads the monitor for all of them (`watch`)
 /// and writes to each what changed, so a page does not ask again and again
 /// and ten pages cost the monitor what one does.
-static LISTENERS: Mutex<Vec<Box<dyn io::Write + Send>>> = Mutex::new(Vec::new());
+///
+/// Each page has a thread that writes to it and a short queue of what it
+/// has still to be told. A page that does not read (a phone asleep, or a
+/// caller that means harm) fills its queue and is let go: it holds neither
+/// the other pages nor the request that made the change.
+static LISTENERS: Mutex<Vec<std::sync::mpsc::SyncSender<String>>> = Mutex::new(Vec::new());
+/// The streams that are open, with those that were let go and whose thread
+/// still waits on its last write.
+static STREAMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// As many streams as are open at a time: each is a thread and a connection.
+const MOST_STREAMS: usize = 64;
+/// What a page may have waiting before it is taken for gone.
+const WAITING: usize = 32;
 /// Set to wake the watcher before its time: a page came, or something changed.
 static NEWS: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 /// How often the monitor is read while a page listens: a change made at the
@@ -278,21 +320,39 @@ fn changed(answer: &Value, by: &str) -> String {
 /// Writes a line to every page that listens, and lets go of those that left.
 fn tell(line: &str) {
     let mut pages = LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    pages.retain_mut(|page| page.write_all(line.as_bytes()).and_then(|_| page.flush()).is_ok());
+    pages.retain(|page| page.try_send(line.to_string()).is_ok());
 }
 
 /// Takes the open end of a request as a listener. The answer is written
 /// here by hand, since it never ends: the web server's own answers are
 /// whole ones.
 fn listen(request: tiny_http::Request) {
-    let mut page = request.into_writer();
-    // `retry`: how soon a page that lost the stream asks for it again.
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nretry: 3000\n\n";
-    // The watcher, woken, reads the state and sends it to this page with the others.
-    if page.write_all(head.as_bytes()).and_then(|_| page.flush()).is_ok() {
-        LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(page);
-        nudge();
+    use std::sync::atomic::Ordering;
+    if STREAMS.fetch_add(1, Ordering::SeqCst) >= MOST_STREAMS {
+        STREAMS.fetch_sub(1, Ordering::SeqCst);
+        let body = json!({ "error": "too many pages listen already" }).to_string();
+        let _ = request.respond(guarded(tiny_http::Response::from_string(body).with_status_code(503), "application/json"));
+        return;
     }
+    let mut page = request.into_writer();
+    let (to_page, lines) = std::sync::mpsc::sync_channel::<String>(WAITING);
+    std::thread::spawn(move || {
+        // `retry`: how soon a page that lost the stream asks for it again.
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\nretry: 3000\n\n";
+        let mut write = |text: &str| page.write_all(text.as_bytes()).and_then(|_| page.flush());
+        // Until the page leaves (a write fails) or is let go (no more lines).
+        if write(head).is_ok() {
+            for line in lines {
+                if write(&line).is_err() {
+                    break;
+                }
+            }
+        }
+        STREAMS.fetch_sub(1, Ordering::SeqCst);
+    });
+    // The watcher, woken, reads the state and sends it to this page with the others.
+    LISTENERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(to_page);
+    nudge();
 }
 
 /// Reads the state while a page listens and tells every page: at once when
@@ -598,6 +658,12 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
     let Some(host) = header(request, "Host").filter(|host| door.knows(host)).map(str::to_string) else {
         return fail(403, "this server answers only under its own name or address".into());
     };
+    // A browser says where a request comes from. A page of another site
+    // cannot read an answer, but its request alone would make the monitor
+    // be read, or hold a stream of events open.
+    if request.url().starts_with("/api/") && foreign(header(request, "Sec-Fetch-Site")) {
+        return fail(403, "a request must come from the page of this server".into());
+    }
     let post = *request.method() == tiny_http::Method::Post;
     if post {
         let own = header(request, "Origin").is_none_or(|origin| origin == format!("{}://{host}", if door.https { "https" } else { "http" }));
@@ -684,6 +750,34 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
     }
 }
 
+/// Whether a browser's `Sec-Fetch-Site` says that a request comes from
+/// another site. A program that is no browser sends none, and an address
+/// typed by hand is `none`.
+fn foreign(site: Option<&str>) -> bool {
+    site.is_some_and(|site| site != "same-origin" && site != "none")
+}
+
+/// What every answer tells the browser: to take the content for what it is
+/// said to be, to show the page in no frame of another site (where a click
+/// could be led onto a button of it), to load and to call nothing but this
+/// server, and to name it to no other site.
+const GUARDS: [(&str, &str); 5] = [
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Cache-Control", "no-cache"),
+    (
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    ),
+];
+
+/// An answer of a kind, with the `GUARDS`.
+fn guarded<R: Read>(response: tiny_http::Response<R>, kind: &str) -> tiny_http::Response<R> {
+    let header = |(field, value): (&str, &str)| tiny_http::Header::from_bytes(field, value).expect("a fixed header");
+    GUARDS.into_iter().fold(response.with_header(header(("Content-Type", kind))), |response, guard| response.with_header(header(guard)))
+}
+
 fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     Some(match path.split('?').next()? {
         "/icon.svg" | "/favicon.ico" => ("image/svg+xml", include_bytes!("icon.svg")),
@@ -749,7 +843,7 @@ fn addresses() -> Vec<String> {
 
 /// The certificate of the page over HTTPS, and the authority's to give to a device.
 #[cfg(not(windows))]
-fn secure(door: &Door) -> io::Result<(tiny_http::SslConfig, String)> {
+fn secure(door: &Door) -> io::Result<tls::Identity> {
     let computer = door.name.as_deref().unwrap_or("this computer");
     let mut names: Vec<String> = ["localhost", "127.0.0.1", "::1"].map(String::from).into();
     if door.bind != Bind::Host {
@@ -758,8 +852,7 @@ fn secure(door: &Door) -> io::Result<(tiny_http::SslConfig, String)> {
         names.sort();
         names.dedup();
     }
-    let identity = tls::identity(computer, names)?;
-    Ok((tiny_http::SslConfig { certificate: identity.chain, private_key: identity.key }, identity.authority))
+    tls::identity(computer, names)
 }
 
 /// The address to listen on. macOS gives a port under 1024 only to a
@@ -797,13 +890,14 @@ fn serve(options: Options) -> io::Result<()> {
     #[cfg(not(windows))]
     let (server, authority) = match with_https {
         true => {
-            let (certificate, authority) = secure(&door)?;
-            // The server itself listens on this computer alone; `front` has
-            // the two ports: on the one of HTTPS it passes TLS on, and on
-            // both it sends plain HTTP to HTTPS.
-            let server = tiny_http::Server::https(("127.0.0.1", 0), certificate).map_err(|error| bound(https, error))?;
+            let tls::Identity { server: certificate, authority } = secure(&door)?;
+            // The server itself listens on this computer alone, in the
+            // clear; `front` has the two ports: on the one of HTTPS it
+            // answers TLS and passes its content on, and on both it sends
+            // plain HTTP to HTTPS.
+            let server = tiny_http::Server::http(("127.0.0.1", 0)).map_err(|error| bound(https, error))?;
             let inner = server.server_addr().to_ip().map(|inner| inner.port()).ok_or_else(|| io::Error::other("the server has no port"))?;
-            front::open((listens_on(bind, https), https), Some(inner), door.clone()).map_err(|error| bound(https, Box::new(error)))?;
+            front::open((listens_on(bind, https), https), Some((inner, certificate)), door.clone()).map_err(|error| bound(https, Box::new(error)))?;
             front::open((listens_on(bind, http), http), None, door.clone()).map_err(|error| bound(http, Box::new(error)))?;
             (server, Some(authority))
         }
@@ -882,8 +976,7 @@ fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>
             (None, Some(authority)) => (200, "application/x-x509-ca-cert", authority.as_bytes().to_vec()),
             (None, None) => (status, kind, body.into_bytes()),
         };
-        let kind = tiny_http::Header::from_bytes("Content-Type", kind).expect("a fixed header");
-        let _ = request.respond(tiny_http::Response::from_data(body).with_status_code(status).with_header(kind));
+        let _ = request.respond(guarded(tiny_http::Response::from_data(body).with_status_code(status), kind));
     }
 }
 
@@ -971,6 +1064,8 @@ mod tests {
         assert_eq!(target("GET / HTTP/1.1\r\nHost: mando.local:9000\r\n\r\n", 80, 443), None);
         assert_eq!(target("GET //evil.example HTTP/1.1\r\n\r\n", 80, 443), None);
         assert_eq!(target("GET http://evil.example/ HTTP/1.1\r\nHost: mando.local\r\n\r\n", 80, 443), None);
+        // Nor with a path that would end the line of the header it goes into.
+        assert_eq!(target("GET /a\rSet-Cookie:x HTTP/1.1\r\nHost: mando.local\r\n\r\n", 80, 443), None);
     }
 
     #[test]
@@ -998,6 +1093,61 @@ mod tests {
         assert_eq!(monitor.1, [5]);
         sound_to(&mut monitor, profile, "no-such-input");
         assert_eq!(monitor.1, [5]);
+    }
+
+    #[test]
+    fn a_page_that_does_not_read_is_let_go_and_holds_no_one() {
+        use std::sync::mpsc::sync_channel;
+        // Two pages: one reads, the other has room for one line and reads nothing.
+        let (reads, read) = sync_channel::<String>(super::WAITING);
+        let (stalls, _unread) = sync_channel::<String>(1);
+        super::LISTENERS.lock().unwrap().extend([reads, stalls]);
+        for line in ["one", "two", "three"] {
+            super::tell(line);
+        }
+        assert_eq!(read.try_iter().collect::<Vec<_>>(), ["one", "two", "three"]);
+        assert_eq!(super::LISTENERS.lock().unwrap().len(), 1);
+        // And a page that left is forgotten at the next line.
+        drop(read);
+        super::tell("four");
+        assert!(super::LISTENERS.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_file_is_for_its_owner_alone_also_one_that_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("mando-test-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mode = || std::fs::metadata(folder.join("mando.lock")).unwrap().permissions().mode() & 0o777;
+        // One that others can read, as an earlier build left it, with something in it.
+        std::fs::write(folder.join("mando.lock"), "kept").unwrap();
+        std::fs::set_permissions(folder.join("mando.lock"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(super::lock_in(&folder).is_some());
+        assert_eq!(mode(), 0o600);
+        assert_eq!(std::fs::read_to_string(folder.join("mando.lock")).unwrap(), "kept");
+        std::fs::remove_file(folder.join("mando.lock")).unwrap();
+        assert!(super::lock_in(&folder).is_some());
+        assert_eq!(mode(), 0o600);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_request_of_another_site_is_known_by_what_the_browser_says() {
+        use super::foreign;
+        assert!(foreign(Some("cross-site")) && foreign(Some("same-site")));
+        // The page itself, an address typed by hand, and a program that is no browser.
+        assert!(!foreign(Some("same-origin")) && !foreign(Some("none")) && !foreign(None));
+    }
+
+    #[test]
+    fn every_answer_keeps_the_page_out_of_frames_and_its_content_as_said() {
+        let response = super::guarded(tiny_http::Response::from_string("{}"), "application/json");
+        let value = |name: &'static str| response.headers().iter().find(|header| header.field.equiv(name)).map(|header| header.value.as_str().to_string());
+        assert_eq!(value("Content-Type").as_deref(), Some("application/json"));
+        assert_eq!(value("X-Content-Type-Options").as_deref(), Some("nosniff"));
+        assert_eq!(value("X-Frame-Options").as_deref(), Some("DENY"));
+        assert!(value("Content-Security-Policy").is_some_and(|policy| policy.contains("frame-ancestors 'none'")));
     }
 
     #[test]

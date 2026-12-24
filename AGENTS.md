@@ -91,7 +91,8 @@ tools/
 
 ```
 cargo build --release              # the program: target/release/mando
-cargo test                         # 32 tests, no monitor needed
+cargo test                         # 40 tests, no monitor needed
+cargo audit                        # known flaws in the crates: none on 2026-12-24
 PATH=$HOME/.cargo/bin:$PATH cargo check --target x86_64-pc-windows-gnu
                                    # Windows compiles (rustup's cargo has the target)
 shellcheck install.sh uninstall.sh
@@ -125,7 +126,9 @@ There is no cross-check for Linux from the Mac any more: HTTPS pulled in
 - Stop only processes you started, by PID. If a test wrote into the real
   configuration folder (for example `serve --https` creates
   `authority.crt` there), set `MANDO_TLS`, `MANDO_COMPUTERS` and `MANDO_DASHBOARD` to a scratch
-  path instead, and clean up what you made.
+  path instead, and clean up what you made. Every command that talks to
+  the monitor also makes the empty file `mando.lock` there; for a test
+  that must leave the folder alone, give it a scratch `HOME`.
 
 ## Conventions
 
