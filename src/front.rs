@@ -96,21 +96,47 @@ fn flush(tls: &mut ServerConnection, mut caller: &TcpStream) -> io::Result<()> {
     Ok(())
 }
 
+/// A caller until a time: each read waits no longer than what is left of
+/// it, and after it there is none. A time for each read alone is not
+/// enough: a caller that sends a byte now and then would never run out.
+struct Until<'a>(&'a TcpStream, Instant);
+
+impl Read for Until<'_> {
+    fn read(&mut self, piece: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(piece)
+    }
+}
+
+impl Write for Until<'_> {
+    fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+        self.0.write(piece)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// The handshake of TLS, whole within `patience` or not at all.
+fn greet(tls: &mut ServerConnection, caller: &TcpStream, patience: Duration) -> io::Result<()> {
+    let mut caller = Until(caller, Instant::now() + patience);
+    while tls.is_handshaking() {
+        tls.complete_io(&mut caller)?;
+    }
+    Ok(())
+}
+
 /// The TLS of one caller: what it says goes to the server in the clear, and
 /// what the server answers goes back in TLS. Each way has a thread, since
 /// an answer can come at any time (the stream of events) and so can a
 /// request.
 fn pass(caller: TcpStream, inner: u16, config: Arc<ServerConfig>, held: Held) -> io::Result<()> {
     let mut tls = ServerConnection::new(config).map_err(io::Error::other)?;
-    let began = Instant::now();
-    while tls.is_handshaking() {
-        // Each read has its time, and so has the whole: a caller cannot
-        // spend it a byte at a time.
-        if began.elapsed() > PATIENCE {
-            return Ok(());
-        }
-        tls.complete_io(&mut &caller)?;
-    }
+    greet(&mut tls, &caller, PATIENCE)?;
     // A page that listens says nothing for as long as it is open.
     caller.set_read_timeout(None)?;
     let server = TcpStream::connect(("127.0.0.1", inner))?;
@@ -211,10 +237,10 @@ pub fn target(head: &str, came_to: u16, door: &Door) -> Option<String> {
 fn redirect(mut caller: TcpStream, came_to: u16, door: &Door) -> io::Result<()> {
     let mut head = Vec::new();
     let mut piece = [0u8; 1024];
-    let began = Instant::now();
-    // Each read has its time, and so has the whole head.
-    while !head.windows(4).any(|end| end == b"\r\n\r\n") && head.len() < 8192 && began.elapsed() < PATIENCE {
-        match caller.read(&mut piece)? {
+    // The whole head has a time, not each read of it.
+    let mut hears = Until(&caller, Instant::now() + PATIENCE);
+    while !head.windows(4).any(|end| end == b"\r\n\r\n") && head.len() < 8192 {
+        match hears.read(&mut piece)? {
             0 => break,
             length => head.extend(&piece[..length]),
         }
@@ -226,4 +252,36 @@ fn redirect(mut caller: TcpStream, came_to: u16, door: &Door) -> io::Result<()> 
     };
     caller.write_all(reply.as_bytes())?;
     caller.shutdown(Shutdown::Write)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handshake_sent_a_byte_at_a_time_ends_at_the_limit() {
+        let made = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(made.signing_key.serialize_der().into());
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap();
+        let config = config.with_no_client_auth().with_single_cert(vec![made.cert.der().clone()], key).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut drips = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (caller, _) = listener.accept().unwrap();
+        // The head of a record of 16000 bytes, then a byte of it every 50 ms:
+        // each read gets something well within any time of its own.
+        std::thread::spawn(move || {
+            let _ = drips.write_all(&[0x16, 0x03, 0x01, 0x3e, 0x80]);
+            while drips.write_all(&[0]).is_ok() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let mut tls = ServerConnection::new(Arc::new(config)).unwrap();
+        let began = Instant::now();
+        let ended = greet(&mut tls, &caller, Duration::from_millis(500));
+        assert!(ended.is_err() && tls.is_handshaking());
+        let took = began.elapsed();
+        assert!(took >= Duration::from_millis(450) && took < Duration::from_secs(3), "{took:?}");
+    }
 }

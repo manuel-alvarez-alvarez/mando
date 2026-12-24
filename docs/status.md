@@ -39,7 +39,9 @@ temporary servers and a scratch home, reads only:
   `503` (two older ones were still counted), the rest of the server
   answered meanwhile, and the threads were given back after.
 - A caller that says nothing, or half a request, on the HTTPS ports:
-  let go after 10 seconds.
+  let go after 10 seconds. A handshake sent a byte every 3 seconds was
+  at first not let go (the review of the change found it); with the fix
+  it is closed at 10 seconds, on a temporary server and in a unit test.
 - `cargo audit`: no known flaw in the crates (three before, all from the
   TLS of `tiny_http`).
 
@@ -50,6 +52,11 @@ test; the direct mDNS reply, refused to an asker beyond the local
 network, which was never verified before either.
 
 Left as it is, for the owner to weigh:
+
+- After its handshake a connection over HTTPS may stay silent without
+  limit, so 128 of them keep everyone else out; and over plain HTTP a
+  page that stops reading keeps its place among the 64 streams until its
+  connection dies. Both need a caller that is admitted.
 
 - No password with `--bind lan` and `all` (question 5 below): whoever is
   admitted can change every setting, `factory-reset` included.

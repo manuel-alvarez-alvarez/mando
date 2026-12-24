@@ -35,8 +35,8 @@ same computer, the other display also receives that probe read.
 
 **`main.rs`**: `open()` returns `(Box<dyn Link>, &'static Profile)`.
 `channel()` holds a lock so that one command at a time reaches the monitor:
-a mutex inside the process and a lock file (`mando.lock` in the temporary
-folder) between processes. Two programs talking at once get each other's
+a mutex inside the process and a lock file (`mando.lock` in the
+configuration folder) between processes. Two programs talking at once get each other's
 replies. `profile()` must not be called while the channel is held.
 
 ## Settings
@@ -180,14 +180,25 @@ streams of events at a time (`MOST_STREAMS`; the next gets a `503`), each
 with a thread and a queue of 32 lines, so that a page that stops reading
 is let go and holds neither the other pages nor a change. With `--https`,
 128 connections at a time on the two ports together (`CALLERS` in
-`front.rs`), 10 seconds for a handshake or the head of a plain request,
-and 30 seconds for an answer to be taken.
+`front.rs`), 10 seconds for the whole of a handshake or of the head of a
+plain request (`Until`: a byte now and then does not extend it), and 30
+seconds for an answer to be taken. After the handshake a caller may stay
+silent without limit, as a page that listens does: 128 idle connections
+still keep everyone else out.
+
+`Sec-Fetch-Site` is sent by browsers only over HTTPS or to `localhost`.
+Over plain HTTP with `--bind lan` or `all`, under a name or an address of
+the network, a read from another site is therefore not refused; a `POST`
+is, by the header and the origin.
 
 One command at a time goes to the monitor, also between two copies of the
 program: a lock on the file `mando.lock` in the configuration folder
 (`channel` in `main.rs`). Not in the folder of temporary files, which on
 Linux every user writes to: there another user could hold the lock for
-ever, or put a link in its place.
+ever, or put a link in its place. The protection rests on the mode of the
+file, 0600, which is forced also on one that was there: a lock of this
+kind needs no more than to open the file, for reading too. A folder that
+the lock makes is 0700; one that was there keeps its mode.
 
 The port may be left out of `Host` when it is the scheme's own (80, 443).
 

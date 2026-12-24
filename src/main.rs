@@ -93,10 +93,30 @@ fn channel() -> (std::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
 /// on some systems every user writes to: there another user could hold the
 /// lock for ever, or put a link in its place for this program to write
 /// through. The file is opened as it is, and nothing is written to it.
+///
+/// The file is for its owner alone (mode 0600), also one that was there:
+/// a lock of this kind needs no more than to open the file, for reading
+/// too, so a file that others can read is one that others can hold.
 fn lock_file() -> Option<std::fs::File> {
     let folder = computers::folder()?;
-    std::fs::create_dir_all(&folder).ok()?;
-    std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(folder.join("mando.lock")).ok()
+    let mut make = std::fs::DirBuilder::new();
+    make.recursive(true);
+    // A folder that this makes is the owner's alone too; one that is there stays as it is.
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(&folder).ok()?;
+    lock_in(&folder)
+}
+
+fn lock_in(folder: &std::path::Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(folder.join("mando.lock")).ok()?;
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600)).ok()?;
+    Some(file)
 }
 
 fn bad(message: String) -> io::Error {
@@ -1091,6 +1111,25 @@ mod tests {
         drop(read);
         super::tell("four");
         assert!(super::LISTENERS.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_file_is_for_its_owner_alone_also_one_that_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("mando-test-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mode = || std::fs::metadata(folder.join("mando.lock")).unwrap().permissions().mode() & 0o777;
+        // One that others can read, as an earlier build left it, with something in it.
+        std::fs::write(folder.join("mando.lock"), "kept").unwrap();
+        std::fs::set_permissions(folder.join("mando.lock"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(super::lock_in(&folder).is_some());
+        assert_eq!(mode(), 0o600);
+        assert_eq!(std::fs::read_to_string(folder.join("mando.lock")).unwrap(), "kept");
+        std::fs::remove_file(folder.join("mando.lock")).unwrap();
+        assert!(super::lock_in(&folder).is_some());
+        assert_eq!(mode(), 0o600);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
