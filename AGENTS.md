@@ -93,7 +93,7 @@ tools/
 
 ```
 cargo build --release              # the program: target/release/mando
-cargo test                         # 42 tests, no monitor needed
+cargo test                         # 43 tests, no monitor needed
 cargo audit                        # known flaws in the crates: none on 2026-12-24
 PATH=$HOME/.cargo/bin:$PATH cargo check --target x86_64-pc-windows-gnu
                                    # Windows compiles (rustup's cargo has the target)

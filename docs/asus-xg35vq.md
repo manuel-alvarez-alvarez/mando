@@ -40,7 +40,10 @@ Standard codes, with the standard's values:
 | `power` | `D6` | `on` 01, `hard-off` 05 | *read*: listed. *run*: read |
 
 Codes with the names of the maker's program. All *read* (listed by the
-monitor, named by the program) and *run* as a read; none was written:
+monitor, named by the program) and *run* as a read. Two were also
+written, once each, to put back what the demo had changed (see `E5`
+below): `picture-mode` to `user` and `smart-contrast` to `on`, and each
+read back so. The other six were never written:
 
 | Setting | Code | Values | In the program |
 | --- | --- | --- | --- |
@@ -126,11 +129,13 @@ monitor shows two pictures, whatever it was set to.
 
 ## What the program does with it (*run*)
 
-- `mando monitor`, `status`, `list`, `get`, and `set volume`.
-- The page, in headless Chrome against a test server: the Screen view says
-  that it cannot move this monitor's pictures and offers Quick settings;
-  Settings showed the five groups it had then (ten settings); the eight added after were read by the command line alone. No control of the page was used to
-  change a setting.
+- `mando monitor`, `status`, `list` and `get` for all 18 settings, and
+  `set` for `volume`, `input`, `picture-mode` and `smart-contrast`.
+- The page, in headless Chrome against a test server, reads only: the
+  Screen view shows the one picture with its input and the other inputs as
+  cards; Settings shows the computers (a name and an input) and the groups
+  of settings. No control of the page was used to change a setting or the
+  input.
 - Its `Screen` is one picture (`OnePicture` in `mod.rs`): the Screen view
   shows the input, and a computer is a name and an input, with no USB
   port. The page showed that in headless Chrome, reads only. No input was
@@ -139,8 +144,13 @@ monitor shows two pictures, whatever it was set to.
 
 ## Not known
 
-- Whether a write of `input` or `power` works, and whether the monitor
-  still hears its control channel after either.
-- Which cable carried the picture during these runs. The monitor said
-  `hdmi-1`.
+- Whether a write of `power` works, and whether the monitor still hears
+  its control channel after `hard-off`. (For `input` both are known: see
+  the table.)
+- What the screen showed during the input switch: the monitor's answers
+  were read, and the owner did not say what was seen.
+- Which socket the Mac is on. The monitor calls its input `hdmi-1`, and
+  writing `hdmi-1` is what it answered to again.
+- A write of `hdmi-2`, of `power`, of the two locks, and of the six
+  settings named by the program that were only read.
 - Linux and Windows with this monitor: never run.

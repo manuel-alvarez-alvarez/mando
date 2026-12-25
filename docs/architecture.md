@@ -32,7 +32,8 @@ and the error names the model. Inside one run (the server), the profile
 found last is tried first with one read of its `probe` setting, which is
 faster than asking the model again. Consequence: with two displays on the
 same computer, the other display also receives that probe read. The probe
-is trusted for reads and for a minute (`SURE`); a request that changes the
+is trusted for reads and for a minute (`SURE`), and not at all after an
+attempt that failed (`noted`); a request that changes the
 monitor (`POST`) makes the display name its model anew, so that a monitor
 plugged in the place of another never receives the other's commands.
 

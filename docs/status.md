@@ -99,8 +99,9 @@ printed the first profile of the program.
 ## Written and not verified on the real monitor
 
 - The server asking the display its model again before a `POST` and after
-  a minute (`SURE`, `CHANGING` in `main.rs`): compiled and covered by no
-  test; no monitor was swapped under a running server.
+  a minute, and after any attempt that failed (`SURE`, `CHANGING`, `noted`
+  in `main.rs`): a unit test holds what is remembered and forgotten; no
+  monitor was swapped under a running server.
 
 - The fix for "keyboard moved, picture stayed" (skip a KVM write that
   changes nothing, wait 600 ms after one, read back and resend). The

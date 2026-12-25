@@ -52,12 +52,34 @@ static KNOWN: Mutex<Option<(&'static Profile, std::time::Instant)>> = Mutex::new
 const SURE: std::time::Duration = std::time::Duration::from_secs(60);
 
 thread_local! {
-    /// This thread answers a request that changes the monitor.
+    /// This thread answers a request that changes the monitor, and the
+    /// display has not named its model for it yet.
     static CHANGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The profile to go by without asking the display its model: none for a
+/// request that changes the monitor, until the display has named itself.
 fn known() -> Option<&'static Profile> {
+    if CHANGING.get() {
+        return None;
+    }
     KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).filter(|(_, named)| named.elapsed() < SURE).map(|(profile, _)| profile)
+}
+
+/// Keeps what an attempt to reach the monitor showed. One that failed leaves
+/// nothing to go by: the display that answers next may be another, and may
+/// answer the probe of the one before. One that found another profile than
+/// was expected, or expected none, had the display name its model.
+fn noted(expected: Option<&'static Profile>, found: Option<&'static Profile>) {
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match found {
+        None => *known = None,
+        Some(profile) if !expected.is_some_and(|expected| std::ptr::eq(expected, profile)) => {
+            *known = Some((profile, std::time::Instant::now()));
+            CHANGING.set(false);
+        }
+        Some(_) => {}
+    }
 }
 
 /// The monitor that shows this computer, and its profile. The first time the
@@ -65,12 +87,10 @@ fn known() -> Option<&'static Profile> {
 /// for reads and for a minute. Before a change the display names its model
 /// anew: no command of one monitor is written to another.
 fn open() -> io::Result<(Box<dyn Link>, &'static Profile)> {
-    let expected = known().filter(|_| !CHANGING.get());
-    let found = link(expected)?;
-    if !expected.is_some_and(|profile| std::ptr::eq(profile, found.1)) {
-        *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((found.1, std::time::Instant::now()));
-    }
-    Ok(found)
+    let expected = known();
+    let found = link(expected);
+    noted(expected, found.as_ref().ok().map(|(_, profile)| *profile));
+    found
 }
 
 /// The profile for what needs no word to the monitor (its table, the
@@ -1054,7 +1074,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bind, Door, Options};
+    use super::{known, monitors, noted, Bind, Door, Options, Profile, CHANGING};
 
     fn door(bind: Bind, port: u16, https: bool) -> Door {
         Door { port, bind, https, name: Some("radxa-zero3".into()) }
@@ -1276,5 +1296,31 @@ mod tests {
             assert!(door.admits(Some(&caller.parse().unwrap())), "{caller}");
         }
         assert!(door.knows("203.0.113.7") && door.knows("mando.local") && !door.knows("evil.example"));
+    }
+    #[test]
+    fn a_display_names_its_model_anew_before_a_change_and_after_a_failure() {
+        let asus = &monitors::asus_xg35vq::PROFILE;
+        let philips = &monitors::philips_49m2c8900::PROFILE;
+        let is = |profile: &'static Profile| known().is_some_and(|known| std::ptr::eq(known, profile));
+        // The display named its model: its profile is gone by, for reads.
+        noted(None, Some(asus));
+        assert!(is(asus));
+        // Found again by its probe: nothing changes.
+        noted(Some(asus), Some(asus));
+        assert!(is(asus));
+        // A request that changes the monitor goes by nothing, for the table
+        // and the computers too, until the display has named itself.
+        CHANGING.set(true);
+        assert!(known().is_none());
+        noted(None, Some(philips));
+        assert!(!CHANGING.get() && is(philips));
+        // The monitor did not answer, or was not recognized: what answers
+        // next is asked its model, whatever answers the probe.
+        noted(Some(philips), None);
+        assert!(known().is_none());
+        CHANGING.set(true);
+        noted(None, None);
+        CHANGING.set(false);
+        assert!(known().is_none());
     }
 }
