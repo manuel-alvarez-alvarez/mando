@@ -31,7 +31,7 @@ Standard codes, with the standard's values:
 
 | Setting | Code | Values | Evidence |
 | --- | --- | --- | --- |
-| `input` | `60` | `displayport` 0F, `hdmi-1` 11, `hdmi-2` 12 | *read*: listed. Reading it gave `hdmi-1` (*run*); never written, and which HDMI socket is which is *inferred* |
+| `input` | `60` | `displayport` 0F, `hdmi-1` 11, `hdmi-2` 12 | *read*: listed. *run*, with the owner's yes: written to `displayport` and back to `hdmi-1`; the monitor said each, and kept answering over the HDMI cable while it showed DisplayPort. `hdmi-2` was never written, and which HDMI socket is which is *inferred* |
 | `brightness`, `contrast` | `10`, `12` | 0 to 100 | *run*: read |
 | `color-preset` | `14` | `6500k` 05, `7500k` 06, `9300k` 08, `user` 0B | *read*: listed. The program calls them warm, normal, cool, user. *run*: read |
 | `red-gain`, `green-gain`, `blue-gain` | `16`, `18`, `1A` | 0 to 100 | *run*: read |
@@ -53,13 +53,16 @@ monitor, named by the program) and *run* as a read; none was written:
 | `key-lock` | `E9` | `off` 0, `on` 1 | key lock; needs `--yes` |
 | `power-key-lock` | `EB` | `off` 0, `on` 1 | power key lock; needs `--yes` |
 
-`volume` is the only setting that was written. `input`, `power` and the
-two locks wait for the owner's yes; the others wait for the owner to
+Written so far: `volume`, `input`, `picture-mode` and `smart-contrast`
+(the last two to put back what the demo changed, see below). `power` and
+the two locks wait for the owner's yes; the others wait for the owner to
 compare a write with the monitor's own menu.
 
 ## Left out of the table
 
-- **Input value `13`**: listed by the monitor, named by nobody.
+- **Input value `13`**: listed by the monitor, named by nobody. Written
+  once with the owner's yes (*run*): the monitor stayed on `hdmi-1` and
+  noted no change.
 - **`86`** (scaling) and **`CC`** (menu language): listed with values that
   the standard does not name (`86` 0B, `CC` 30 and 31), and the program
   gives no values for them.
@@ -128,10 +131,11 @@ monitor shows two pictures, whatever it was set to.
   that it cannot move this monitor's pictures and offers Quick settings;
   Settings showed the five groups it had then (ten settings); the eight added after were read by the command line alone. No control of the page was used to
   change a setting.
-- It has no `Screen`, so no input is switched by dragging, and the
-  computers list is empty. `Screen` with one picture would give that
-  (`adding-a-monitor.md`); it waits for a first input switch with the
-  owner.
+- Its `Screen` is one picture (`OnePicture` in `mod.rs`): the Screen view
+  shows the input, and a computer is a name and an input, with no USB
+  port. The page showed that in headless Chrome, reads only. No input was
+  switched from the page or through `Screen::write` on the real monitor
+  yet: the two input writes above went through `mando set input`.
 
 ## Not known
 

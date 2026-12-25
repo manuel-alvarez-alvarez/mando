@@ -346,7 +346,7 @@
     <div id="groups">
       <section class="group" data-group="computers" hidden>
         <header><h2>Computers</h2><button class="link" id="add-computer" type="button">Add a computer</button></header>
-        <p class="lead">What is plugged into the monitor: a name of yours, the input that is its picture, and the USB port of the monitor that carries its keyboard. The Screen view names the inputs by this and moves the keyboard with a picture. Nothing here goes to the monitor.</p>
+        <p class="lead" id="wiring-lead"></p>
         <div id="wiring"></div>
         <p class="said" id="wiring-said" role="status"></p>
       </section>
@@ -523,6 +523,7 @@
   function useProfile(profile) {
     monitor = profile;
     const screen = profile.screen;
+    if (!profile.keyboard) GROUPS.input = 'Inputs';
     if (screen) { INPUT_NAMES = screen.inputs; PLACES = PLACES.filter((place) => screen.places.includes(place)); }
     const modes = screen ? screen.modes : [];
     for (const button of document.querySelectorAll('.layouts button')) button.hidden = !modes.includes(button.dataset.mode);
@@ -544,6 +545,8 @@
   const shownInputs = (layout) => layout.mode === 'off' ? [layout.main] : [layout.main, layout.second];
   // The input whose computer has the keyboard. With "auto" the monitor gives it to the first picture.
   function keysInput(now) {
+    // A monitor with no USB switch: no picture has the keyboard.
+    if (!now.kvm) return undefined;
     if (now.kvm === 'auto') return now.layout.main;
     return shownInputs(now.layout).find((input) => portOf(input) === now.kvm) || INPUT_NAMES.find((input) => portOf(input) === now.kvm);
   }
@@ -680,7 +683,7 @@
   function showSettingsOnly() {
     state = null;
     document.getElementById('headline').textContent = monitor.name;
-    document.getElementById('subline').textContent = 'This program cannot move the pictures of this monitor yet. Its settings are in Settings.';
+    document.getElementById('subline').textContent = 'This program cannot change what this monitor shows. Its settings are in Settings.';
     document.getElementById('stage').hidden = true; document.getElementById('hint').hidden = true;
     document.getElementById('bench').hidden = true; document.getElementById('tools').hidden = true;
   }
@@ -886,7 +889,10 @@
       ...choices.ports.map((value) => element('option', { value, textContent: PORTS[value] || value })));
     keyboard.dataset.wire = 'keyboard'; keyboard.value = one.keyboard || 'none';
     const remove = element('button', { className: 'link', type: 'button', textContent: 'Remove' });
-    const row = element('div', { className: 'wiring' }, labelled('Name', name), labelled('Picture on', input), labelled('Keyboard and USB on', keyboard), remove);
+    const usb = labelled('Keyboard and USB on', keyboard);
+    // A monitor with no USB switch: a computer is a name and an input.
+    usb.hidden = !choices.ports.length;
+    const row = element('div', { className: 'wiring' }, labelled('Name', name), labelled('Picture on', input), usb, remove);
     name.onchange = input.onchange = keyboard.onchange = keepComputers;
     remove.setAttribute('aria-label', 'Remove ' + one.name);
     remove.onclick = async () => { const next = row.nextElementSibling; row.remove(); if (!(await keepComputers())) showWiring({ computers, ...choices }); else (next || document.getElementById('add-computer')).querySelector?.('input')?.focus(); };
@@ -895,6 +901,9 @@
 
   function showWiring(answer) {
     computers = answer.computers; choices = { inputs: answer.inputs, ports: answer.ports };
+    document.getElementById('wiring-lead').textContent = choices.ports.length
+      ? 'What is plugged into the monitor: a name of yours, the input that is its picture, and the USB port of the monitor that carries its keyboard. The Screen view names the inputs by this and moves the keyboard with a picture. Nothing here goes to the monitor.'
+      : 'What is plugged into the monitor: a name of yours and the input that is its picture. The Screen view names the inputs by this. Nothing here goes to the monitor.';
     document.getElementById('wiring').replaceChildren(...computers.map(computerRow));
     document.getElementById('add-computer').hidden = computers.length >= choices.inputs.length;
   }
@@ -1301,6 +1310,7 @@
 
   async function build() {
     const settings = await call('/api/settings');
+    if (!settings.some((setting) => setting.name.startsWith('ambiglow'))) GROUPS.light = 'Lights';
     table = settings;
     const groups = document.getElementById('groups'), nav = document.getElementById('nav');
     const names = ['computers', ...new Set(settings.map((setting) => setting.group)), 'app'];

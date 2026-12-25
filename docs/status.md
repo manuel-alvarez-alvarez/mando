@@ -87,8 +87,9 @@ Left as it is, for the owner to weigh:
 The ASUS ROG Strix XG35VQ, from the Mac: recognized by its model;
 `monitor`, `status`, `list` (18 settings) and `get` read it; `volume` was
 written 50 to 49 and back. The page showed it in headless Chrome, reads
-only, before the maker's settings were added. Nothing but `volume` was ever
-written. Eight settings have their names from ASUS' own program, read and
+only. Written: `volume`, `input` (to DisplayPort and back), `picture-mode`
+and `smart-contrast`. Its screen is one picture whose input can be chosen;
+no switch was made from the page yet. Eight settings have their names from ASUS' own program, read and
 never run. What is in its table and
 what was left out: `docs/asus-xg35vq.md`.
 
