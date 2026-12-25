@@ -224,7 +224,7 @@ fn body_length(head: &[u8]) -> Result<usize, &'static str> {
         let Some((name, value)) = trimmed.split_once(':') else {
             return Err("400 Bad Request");
         };
-        if name.is_empty() || name.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        if name.is_empty() || name.contains(char::is_whitespace) {
             return Err("400 Bad Request");
         }
         let value = value.trim();

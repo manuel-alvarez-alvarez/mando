@@ -201,7 +201,7 @@ as `tiny_http` so workers never block on a slow caller and never see an
 oversized `Content-Length`. Because `front.rs` buffers the body before
 forwarding, a client that sends `Expect: 100-continue` (such as older
 versions of `curl`, *inferred*; `curl 8.14.1` sent no `Expect` for a
-2 KiB body and answered without waiting, *run*) waits for its own
+2 KiB body and was answered without a wait, *run*) waits for its own
 continue timeout before sending the body unless `Expect` is omitted
 (browsers do not send `Expect`). A caller that ends its side after a request
 still gets the answer: only the way to the server is closed then.

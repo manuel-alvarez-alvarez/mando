@@ -65,7 +65,9 @@ temporary servers and a scratch home, reads only:
   streams stay open via 10-second server writes (unit tests and live
   scratch server on macOS, including `Content-Length` over `isize::MAX`,
   comma-list `Content-Length`, bare `\n` and `Connection: upgrade`
-  smuggling attempts, and dripped bodies/second heads).
+  smuggling attempts, dripped bodies/second heads, and `curl 8.14.1`
+  sending a 2 KiB `POST` body without `Expect` and receiving `200 OK`
+  without a wait).
 - Config folders created by the program are mode 0700 and `computers.json`
   / `dashboard.json` are written atomically with mode 0600 under a
   process lock, following an existing symlink (unit tests on macOS).
