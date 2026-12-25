@@ -67,7 +67,7 @@ src/
   computers.rs            the owner's computers: name, input, keyboard port
   dashboard.rs            the settings the owner put on the Screen view
   tls.rs                  HTTPS with a certificate authority of this computer
-  front.rs                with HTTPS: one port for TLS and for plain HTTP, which is redirected
+  front.rs                front of the server on macOS and Linux: bounds callers, times and request sizes, answers TLS, redirects HTTP to HTTPS
   mdns.rs                 answers the name mando.local on the network
   page.html               the whole web page (HTML, CSS, JS in one file)
   usb.html                an experiment, never run (see the Philips doc)
@@ -91,7 +91,7 @@ tools/
 
 ```
 cargo build --release              # the program: target/release/mando
-cargo test                         # 40 tests, no monitor needed
+cargo test                         # 51 tests, no monitor needed
 cargo audit                        # known flaws in the crates: none on 2026-12-24
 PATH=$HOME/.cargo/bin:$PATH cargo check --target x86_64-pc-windows-gnu
                                    # Windows compiles (rustup's cargo has the target)
