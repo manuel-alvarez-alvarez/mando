@@ -42,18 +42,34 @@ fn link(_: Option<&'static Profile>) -> io::Result<(Box<dyn Link>, &'static Prof
     Err(io::Error::other("this system has no backend"))
 }
 
-/// The profile of the monitor that was found last, in this run of the program.
-static KNOWN: Mutex<Option<&'static Profile>> = Mutex::new(None);
+/// The profile of the monitor that was found last, in this run of the
+/// program, and when the display last named its model.
+static KNOWN: Mutex<Option<(&'static Profile, std::time::Instant)>> = Mutex::new(None);
+
+/// How long a display is taken for the model it named. Another monitor may
+/// be plugged in its place while the program runs, and may answer the probe
+/// of the one before.
+const SURE: std::time::Duration = std::time::Duration::from_secs(60);
+
+thread_local! {
+    /// This thread answers a request that changes the monitor.
+    static CHANGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 fn known() -> Option<&'static Profile> {
-    *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).filter(|(_, named)| named.elapsed() < SURE).map(|(profile, _)| profile)
 }
 
 /// The monitor that shows this computer, and its profile. The first time the
-/// display is asked its model; after that the profile's probe finds it again.
+/// display is asked its model; after that the profile's probe finds it again,
+/// for reads and for a minute. Before a change the display names its model
+/// anew: no command of one monitor is written to another.
 fn open() -> io::Result<(Box<dyn Link>, &'static Profile)> {
-    let found = link(known())?;
-    *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found.1);
+    let expected = known().filter(|_| !CHANGING.get());
+    let found = link(expected)?;
+    if !expected.is_some_and(|profile| std::ptr::eq(profile, found.1)) {
+        *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((found.1, std::time::Instant::now()));
+    }
     Ok(found)
 }
 
@@ -959,8 +975,11 @@ const EVENTS: &str = "text/event-stream";
 
 fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>) {
     {
+        let changes = *request.method() == tiny_http::Method::Post;
+        CHANGING.set(changes);
         let (status, kind, body) = answer(&mut request, door);
-        if *request.method() == tiny_http::Method::Post {
+        CHANGING.set(false);
+        if changes {
             // The pages that listen are told what the change made of the monitor.
             nudge();
         }
@@ -1014,7 +1033,14 @@ fn main() {
         ["kvm", mode] => set(KVM, mode, false).and_then(|_| state()).map(show),
         ["switch", input] => switch(input),
         ["computers"] => Ok(show(computers::report(&computers::load(computers::file().as_ref(), profile()), profile()))),
-        ["monitor"] => Ok(show(describe(profile()))),
+        // The monitor that answers now: never a profile for want of one.
+        ["monitor"] => {
+            let found = {
+                let _one = channel();
+                open().map(|(_, profile)| profile)
+            };
+            found.map(|profile| show(describe(profile)))
+        }
         ["computer", "add", name, input, keyboard] => edited(name, Some((input, keyboard))).map(show),
         ["computer", "remove", name] => edited(name, None).map(show),
         ["serve", said @ ..] => options(said).and_then(serve),

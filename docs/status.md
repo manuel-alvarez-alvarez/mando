@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-24. Update this file whenever something is run for
+Last updated 2026-12-25. Update this file whenever something is run for
 the first time or a claim changes.
 
 ## Verified on the real monitor (run)
@@ -82,7 +82,22 @@ Left as it is, for the owner to weigh:
   run by hand. Dependabot proposes newer crates, but could not have
   fixed a crate that pins an old one.
 
+## The second monitor (2026-12-25)
+
+The ASUS ROG Strix XG35VQ, from the Mac: recognized by its model;
+`monitor`, `status`, `list` (10 settings) and `get` read it; `volume` was
+written 50 to 49 and back. The page showed it in headless Chrome, reads
+only. `input` and `power` were never written. What is in its table and
+what was left out: `docs/asus-xg35vq.md`.
+
+`mando monitor` now fails when no known monitor answers; before, it
+printed the first profile of the program.
+
 ## Written and not verified on the real monitor
+
+- The server asking the display its model again before a `POST` and after
+  a minute (`SURE`, `CHANGING` in `main.rs`): compiled and covered by no
+  test; no monitor was swapped under a running server.
 
 - The fix for "keyboard moved, picture stayed" (skip a KVM write that
   changes nothing, wait 600 ms after one, read back and resend). The
@@ -131,8 +146,7 @@ Left as it is, for the owner to weigh:
   port 443, an earlier build), and later removed again; the owner gave no report in
   words.
 - Linux on anything but the Radxa Zero 3W.
-- A second supported monitor: the profile interfaces have one
-  implementation.
+- The ASUS profile on Linux or Windows.
 
 ## The owner's setup on 2026-12-24
 
