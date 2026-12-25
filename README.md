@@ -14,7 +14,7 @@ small program with a command line and a web page.
 | Monitor | Divide the screen | Keyboard and USB | Sound | Settings |
 | --- | --- | --- | --- | --- |
 | Philips Evnia 49M2C8900 | Full, Split, Corner (3 sizes, 4 corners) | USB-C or USB upstream | follows the computer | all 78 |
-| ASUS ROG Strix XG35VQ | one picture | none | volume and mute | 10: input, brightness, contrast, color, volume, power |
+| ASUS ROG Strix XG35VQ | one picture | none | volume and mute | 18: input, picture mode, brightness, contrast, color, blue light filter, TraceFree, volume, key locks, power |
 
 The monitor is recognized by the model it reports, so nothing is chosen
 by hand. A monitor that is not in the table is not touched: `mando` sends

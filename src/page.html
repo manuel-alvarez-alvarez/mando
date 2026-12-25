@@ -415,9 +415,11 @@
     'pip-mode': ['Second picture', 'Another input next to this one.', { 'off': 'Off', 'pip': 'In a corner', 'pbp': 'Side by side' }],
     'pip-source': ['It shows'], 'pip-size': ['Its size'], 'pip-place': ['Its corner'],
     'pip-swap': ['Swap the two pictures', '', 'Swap'],
-    'picture-mode': ['Picture mode', 'SmartImage, in the monitor\'s own menu.'],
+    'picture-mode': ['Picture mode', 'SmartImage or GameVisual, in the monitor\'s own menu.'],
+    'saturation': ['Saturation'], 'blue-light-filter': ['Blue light filter', '0 is off.'], 'trace-free': ['TraceFree', 'How hard the panel is driven to sharpen movement. 0 is off.'],
+    'power-indicator': ['Power light'], 'key-lock': ['Lock the keys', "The monitor's buttons stop working."], 'power-key-lock': ['Lock the power key'],
     'reset-picture-mode': ['Reset a picture mode', 'Puts the adjustments of one mode back.', 'Reset'],
-    'smart-contrast': ['SmartContrast'], 'scaling': ['Picture format'], 'overscan': ['Overscan'],
+    'smart-contrast': ['Smart contrast'], 'scaling': ['Picture format'], 'overscan': ['Overscan'],
     'light-enhancement': ['Light enhancement'], 'color-enhancement': ['Color enhancement'],
     'color-preset': ['Color temperature', '', { 'user': 'Custom', 'user-3': 'Custom 3' }], 'color-space': ['Color space'],
     'red-gain': ['Red'], 'green-gain': ['Green'], 'blue-gain': ['Blue'],
@@ -457,7 +459,7 @@
                     'factory-reset': Object.keys(GROUPS), 'ambiglow-reset': ['light'], 'reset-picture-mode': ['picture', 'color'] };
 
   function words(value) {
-    const fixed = { 'displayport': 'DisplayPort', 'usb-c': 'USB-C', 'srgb': 'sRGB', 'adobe-rgb': 'Adobe RGB', 'dci-p3': 'DCI-P3', 'fps': 'FPS', 'rts': 'RTS',
+    const fixed = { 'displayport': 'DisplayPort', 'usb-c': 'USB-C', 'srgb': 'sRGB', 'adobe-rgb': 'Adobe RGB', 'dci-p3': 'DCI-P3', 'fps': 'FPS', 'rts': 'RTS', 'rts-rpg': 'RTS/RPG', 'moba': 'MOBA',
                     'usb-2.0': 'USB 2.0', 'usb-3.2': 'USB 3.2', 'none': 'Not set' };
     if (fixed[value]) return fixed[value];
     let text = value.replace(/^hdmi-(\d)$/, 'HDMI $1').replace(/^hdr-/, 'HDR ').replace(/^(\d+)k$/, '$1 K').replace(/^(\d+)khz$/, '$1 kHz')

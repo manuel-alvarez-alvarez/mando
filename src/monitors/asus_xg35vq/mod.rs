@@ -1,6 +1,6 @@
 //! ASUS ROG Strix XG35VQ: a 35-inch curved panel of 21 to 9 with three
-//! inputs, one picture, and no KVM. Only its standard settings are here; what
-//! its maker's codes do is not known: `docs/asus-xg35vq.md`.
+//! inputs, one picture, and no KVM. Its settings are here, the maker's own
+//! by the names of ASUS' program: `docs/asus-xg35vq.md`.
 
 use crate::profile::{plain, Profile};
 

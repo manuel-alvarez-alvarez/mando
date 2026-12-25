@@ -7,7 +7,7 @@ Rust program with a command line and a local web page. It talks to the
 monitor over DDC/CI, the control channel inside the video cable.
 
 Two monitors are supported today: the Philips Evnia 49M2C8900 in full, and
-the ASUS ROG Strix XG35VQ with its standard settings alone. Another monitor
+the ASUS ROG Strix XG35VQ with its settings alone (no screen parts, no KVM). Another monitor
 is one folder and one line: see `docs/adding-a-monitor.md`.
 
 ## Rules that are not negotiable
@@ -62,7 +62,7 @@ src/
     table.rs              its 78 settings
     layout.rs             its multi-command writes (input, second picture)
     evidence/             capability string, value snapshot, maker's names
-  monitors/asus_xg35vq/   a profile of standard settings alone: mod.rs, table.rs, evidence/
+  monitors/asus_xg35vq/   a profile of settings alone: mod.rs, table.rs, evidence/
   ddc.rs                  DDC/CI framing, retries, capability request
   macos.rs linux.rs windows.rs   one backend per system
   computers.rs            the owner's computers: name, input, keyboard port
