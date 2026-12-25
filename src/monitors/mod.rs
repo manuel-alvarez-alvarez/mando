@@ -2,10 +2,11 @@
 
 use crate::profile::{Link, Profile};
 
+pub mod asus_xg35vq;
 pub mod philips_49m2c8900;
 
 /// Every profile. A new monitor is a module here and a line in this list.
-pub static ALL: &[&Profile] = &[&philips_49m2c8900::PROFILE];
+pub static ALL: &[&Profile] = &[&philips_49m2c8900::PROFILE, &asus_xg35vq::PROFILE];
 
 /// The profile for a model, as a display names itself.
 pub fn of_model(model: &str) -> Option<&'static Profile> {
@@ -69,6 +70,8 @@ mod tests {
         assert_eq!(model_in(said), Some("49M2C8900"));
         assert_eq!(of_model("49m2c8900 ").map(|profile| profile.id), Some("philips-49m2c8900"));
         assert!(of_model("27UL850").is_none());
+        let said = include_str!("asus_xg35vq/evidence/capabilities.txt");
+        assert_eq!(model_in(said).and_then(of_model).map(|profile| profile.id), Some("asus-xg35vq"));
         // The first two pieces of the answer are enough, and half a name is none.
         assert_eq!(model_in("(prot(monitor)type(lcd)model(49M2C8900)cmds(01 02"), Some("49M2C8900"));
         assert_eq!(model_in("(prot(monitor)type(lcd)model(49M2"), None);

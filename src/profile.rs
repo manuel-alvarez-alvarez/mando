@@ -147,7 +147,6 @@ impl Profile {
 
 /// A plain write of the setting's code: the `write` of a profile with no
 /// setting of several commands.
-#[allow(dead_code)]
 pub fn plain(link: &mut dyn Link, setting: &Setting, value: u16) -> io::Result<()> {
     link.set(setting, value)
 }

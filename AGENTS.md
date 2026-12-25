@@ -6,9 +6,9 @@ which input is on which part of the screen, which computer has the keyboard
 Rust program with a command line and a local web page. It talks to the
 monitor over DDC/CI, the control channel inside the video cable.
 
-One monitor is supported today, the Philips Evnia 49M2C8900. The code is
-built so that another monitor is one folder and one line: see
-`docs/adding-a-monitor.md`.
+Two monitors are supported today: the Philips Evnia 49M2C8900 in full, and
+the ASUS ROG Strix XG35VQ with its settings and its input (one picture, no KVM). Another monitor
+is one folder and one line: see `docs/adding-a-monitor.md`.
 
 ## Rules that are not negotiable
 
@@ -62,6 +62,7 @@ src/
     table.rs              its 78 settings
     layout.rs             its multi-command writes (input, second picture)
     evidence/             capability string, value snapshot, maker's names
+  monitors/asus_xg35vq/   settings and a screen of one picture: mod.rs, table.rs, evidence/
   ddc.rs                  DDC/CI framing, retries, capability request
   macos.rs linux.rs windows.rs   one backend per system
   computers.rs            the owner's computers: name, input, keyboard port
@@ -76,7 +77,8 @@ docs/
   architecture.md         how the program is put together; CLI and HTTP API
   adding-a-monitor.md     step-by-step guide for a new model
   ddc-ci.md               the protocol as this program speaks it, and its traps
-  philips-49m2c8900.md    everything known about the one supported monitor
+  philips-49m2c8900.md    everything known about the Philips
+  asus-xg35vq.md          what is known about the ASUS, and what was left out
   platforms.md            macOS, Linux (and the Radxa board), Windows
   releases.md             how a release is made, and what the installers check
   status.md               what was run, what was not, what is open
@@ -91,7 +93,7 @@ tools/
 
 ```
 cargo build --release              # the program: target/release/mando
-cargo test                         # 51 tests, no monitor needed
+cargo test                         # 54 tests, no monitor needed
 cargo audit                        # known flaws in the crates: none on 2026-12-24
 PATH=$HOME/.cargo/bin:$PATH cargo check --target x86_64-pc-windows-gnu
                                    # Windows compiles (rustup's cargo has the target)

@@ -1,0 +1,42 @@
+The maker's names, read from ASUS DisplayWidget 3.0.7.003 (made for ASUS by
+Portrait Displays). Never run: the installer was unpacked with 7-Zip.
+
+  https://dlcdnets.asus.com/pub/ASUS/LCD Monitors/Utility/DisplayWidget/ASUS_DisplayWidget_3.0.7.003_RC1-Setup.zip
+  sha256 080e16b01269f6307fb3d26aa5bf432f47c37673cc1f7af76b0fc9be6a3688de
+
+ASUS offers it on the download page of the XG35VQ. It is one program for
+many ASUS models, with no table per model: what belongs to this monitor is
+what the monitor lists itself (capabilities.txt).
+
+Its page binds each control to a code, written in decimal as ddc.vcp<code>
+(ui/common/js/pdi_main.js), and gives the values in ui/html/main.html.
+
+  code      control in the program            values in the program
+  16  (10)  slider_brightness
+  18  (12)  slider_contrast
+  20  (14)  radio_color_temp                  8 cool, 6 normal, 5 warm, 11 user
+  22  (16)  slider_rgb_red
+  24  (18)  slider_rgb_green
+  26  (1A)  slider_rgb_blue
+  135 (87)  slider_sharpness
+  138 (8A)  slider_saturation
+  220 (DC)  viewmodes (GameVisual)            17 racing, 18 rtsrpg, 19 fps, 14 user,
+                                              11 scenery, 3 cinema, 13 srgb, 20 moba
+  224 (E0)  radio_skin                        1 reddish, 2 natural, 3 yellowish
+  225 (E1)  pref_enable_smart_view            checked 1, not 0
+  226 (E2)  slider_trace_free
+  227 (E3)  slider_vivid_pixel
+  228 (E4)  pref_enable_ascr                  checked 1, not 0
+  230 (E6)  blue_light_filter_0 .. _4         0, 1, 2, 3, 4
+  231 (E7)  pref_enable_eco                   checked 1, not 0
+  232 (E8)  pref_usb_charging                 checked 1, not 0
+  233 (E9)  pref_key_lock                     checked 1, not 0
+  234 (EA)  pref_power_indicator              checked 1, not 0
+  235 (EB)  pref_power_key_lock               checked 1, not 0
+  4   (04)  nav_button_reset_modes            writes 1
+
+Also read by it: 96 (60), 134 (86), 170 (AA), 198 (C6).
+
+Of these the XG35VQ lists 10, 12, 14, 16, 18, 1A, 8A, DC, E2, E4, E6, E9,
+EA, EB, and for DC exactly the eight values above. It does not list 87,
+E0, E1, E3, E7, E8.
