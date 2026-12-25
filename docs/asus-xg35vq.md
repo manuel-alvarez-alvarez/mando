@@ -86,8 +86,14 @@ On 2026-12-25 the owner changed them there, and every code from `00` to
 same. No code holds the mode, the source, the size or the place.
 
 `E5` answers a read (maximum 1) and is not in the capability string; ASUS'
-program for this model does not name it. It was never written: that would
-be a guess.
+program for this model does not name it. At the owner's request it was
+written once (*run*, owner watching): `E5 = 1` started the monitor's demo
+("Splendid Demo", by the owner's words), set the picture mode to
+`scenery` and smart contrast to `off`; `E5 = 0` ended the demo and left
+those two as they were. Both were then set back (`picture-mode user`,
+`smart-contrast on`: the first writes of these two settings, both took),
+and all 256 codes read as before. So `E5` is the demo, which the monitor
+ends when it shows two pictures; it is not in the table.
 
 ASUS' newer program, DisplayWidget Center (*read*, never run; the Windows
 installer of December 2026, sha256 `9093d7ea...175799`), does drive two
@@ -97,7 +103,8 @@ nothing when the read fails. On this monitor a read of `F4`, `F5`, `F6`
 and `F7` answers "unsupported" (*run*), and the capability string lists
 none of them: by the maker's own test this monitor has no such control.
 
-The compiled part of the older program was disassembled too (*read*). It
+The compiled part of the older program was disassembled, and its
+monitor-control code (739 functions) decompiled with Ghidra (*read*). It
 writes and reads a monitor only through the standard Windows calls for
 one code and one value. Its ASUS classes hold the codes `DC`, `C6`, `DF`
 and `60`, and a list for saving a GameVisual profile (`10` to `1A`, `87`,
