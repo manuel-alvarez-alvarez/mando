@@ -168,7 +168,11 @@ browser of someone at home (DNS rebinding and cross-site requests):
 
 - the `Host` must be `localhost`, an address written as numbers, or this
   computer's name with or without `.local`;
-- a `POST` needs the `X-Mando` header and a matching `Origin`;
+- only `GET` and `POST` are answered (`405` with `Allow: GET, POST` for
+  everything else);
+- a `POST` needs the `X-Mando` header and a matching `Origin`; only a
+  `POST` that was not refused (`< 400` or `>= 500`, so a partial write
+  still updates other pages) wakes the watcher;
 - a request to `/api/` that a browser marks as coming from another site
   (`Sec-Fetch-Site` other than `same-origin` or `none`) is refused, also a
   read: its answer could not be read there, but the request alone would
@@ -182,15 +186,29 @@ browser of someone at home (DNS rebinding and cross-site requests):
 What a caller that is admitted can do to the server itself is bounded: 64
 streams of events at a time (`MOST_STREAMS`; the next gets a `503`), each
 with a thread and a queue of 32 lines, so that a page that stops reading
-is let go and holds neither the other pages nor a change. With `--https`,
-128 connections at a time on the two ports together (`CALLERS` in
-`front.rs`), 10 seconds for the whole of a handshake or of the head of a
-plain request (`Until`: a byte now and then does not extend it, and the
-wait for the first byte is part of it), and 30 seconds for an answer to be
-taken. A caller that ends its side after a request still gets the answer:
-only the way to the server is closed then. After the handshake a caller may stay
-silent without limit, as a page that listens does: 128 idle connections
-still keep everyone else out.
+is let go and holds neither the other pages nor a change. On macOS and
+Linux, both plain HTTP and `--https` go through `front.rs`: 128
+connections at a time on all ports together (`CALLERS`), 10 seconds for
+the whole of a TLS handshake and 10 seconds for the whole head and body of
+each request (`Until`: dripping bytes does not extend it, and on plain
+HTTP the wait for the first byte is part of the first request's 10
+seconds), 30 seconds for an answer to be taken, and 60 seconds of silence
+between requests before a connection is let go (`IDLE`: only a complete
+forwarded request or a write from the server resets it, so an open stream
+of events stays open while silent connections end). Before forwarding any
+request to `tiny_http`, `front.rs` buffers its whole head (up to 16 KiB,
+else `431`) and body (up to 16 KiB, else `413`; `411` for
+`Transfer-Encoding`; `400` for non-ASCII, bare `\r`/`\n`,
+`Connection: upgrade`, or a `Content-Length` that is not one run of
+digits or conflicts with another), using the same line and length rules
+as `tiny_http` so workers never block on a slow caller and never see an
+oversized `Content-Length`. Because `front.rs` buffers the body before
+forwarding, a client that sends `Expect: 100-continue` (such as older
+versions of `curl`, *inferred*; `curl 8.14.1` sent no `Expect` for a
+2 KiB body and was answered without a wait, *run*) waits for its own
+continue timeout before sending the body unless `Expect` is omitted
+(browsers do not send `Expect`). A caller that ends its side after a request
+still gets the answer: only the way to the server is closed then.
 
 `Sec-Fetch-Site` is sent by browsers only over HTTPS or to `localhost`.
 Over plain HTTP with `--bind lan` or `all`, under a name or an address of
@@ -203,8 +221,15 @@ program: a lock on the file `mando.lock` in the configuration folder
 Linux every user writes to: there another user could hold the lock for
 ever, or put a link in its place. The protection rests on the mode of the
 file, 0600, which is forced also on one that was there: a lock of this
-kind needs no more than to open the file, for reading too. A folder that
-the lock makes is 0700; one that was there keeps its mode.
+kind needs no more than to open the file, for reading too. A folder that the program makes (for the lock, the authority, the
+computers or the dashboard) is 0700; one that was there keeps its mode.
+`computers.json` and `dashboard.json` are written through a sibling
+temporary file (mode 0600) and renamed into place under a lock of this
+process (following an existing symbolic link so the link is kept, which
+places the temporary file beside the link's target so the rename stays
+atomic; leftover temporary files older than an hour from a killed run are
+removed on later saves, and a CLI edit beside a running server is still
+last-write-wins without tearing).
 
 The port may be left out of `Host` when it is the scheme's own (80, 443).
 
@@ -232,18 +257,18 @@ old address is used that long. A direct reply goes only to an asker with
 an address of a local network: the address of a question can be written
 by anyone, and the program answers no stranger in another's name.
 
-## HTTPS (`tls.rs`, not on Windows)
+## Front and HTTPS (`front.rs`, `tls.rs`, not on Windows)
 
-`serve --https` serves HTTPS on the HTTPS port and sends plain HTTP on to
-it. `front.rs` holds both ports. On the HTTPS port, a connection that
-starts with a TLS handshake is answered in TLS there (`rustls`, TLS 1.2
-and 1.3), and its content is passed in the clear to the real server, which
-listens on a loopback port of its own. A plain HTTP request, on the HTTP port or on
-the HTTPS port, gets a `307` to the same name and path with `https://` and
-the HTTPS port, but only under a name the `Door` knows and only for the
-port it came to (no open redirect).
-Because the real server then sees every caller as loopback, `front.rs`
-applies `Door::admits` itself. The computer keeps a
+On macOS and Linux, `front.rs` stands in front of `tiny_http` for both
+plain HTTP and `--https`, applying `Door::admits`, connection and time
+bounds, and request head/body size limits before anything reaches the
+loopback server. With `serve --https`, `front.rs` holds both ports: on the
+HTTPS port, a connection that starts with a TLS handshake is answered in
+TLS there (`rustls`, TLS 1.2 and 1.3), and its complete requests are
+passed in the clear to the loopback server. A plain HTTP request, on the
+HTTP port or on the HTTPS port, gets a `307` to the same name and path
+with `https://` and the HTTPS port, but only under a name the `Door` knows
+and only for the port it came to (no open redirect). The computer keeps a
 certificate authority of its own (`authority.crt`, `authority.key` with
 mode 0600, forced at each start also on a key that was there) in the configuration folder, or in the folder named by
 `MANDO_TLS`. At each start it signs a certificate (800 days; Apple refuses

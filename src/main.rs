@@ -135,12 +135,7 @@ fn channel() -> (std::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
 /// too, so a file that others can read is one that others can hold.
 fn lock_file() -> Option<std::fs::File> {
     let folder = computers::folder()?;
-    let mut make = std::fs::DirBuilder::new();
-    make.recursive(true);
-    // A folder that this makes is the owner's alone too; one that is there stays as it is.
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
-    make.create(&folder).ok()?;
+    computers::ensure_folder(&folder).ok()?;
     lock_in(&folder)
 }
 
@@ -700,9 +695,13 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
     if request.url().starts_with("/api/") && foreign(header(request, "Sec-Fetch-Site")) {
         return fail(403, "a request must come from the page of this server".into());
     }
-    let post = *request.method() == tiny_http::Method::Post;
+    let post = match request.method() {
+        tiny_http::Method::Get => false,
+        tiny_http::Method::Post => true,
+        _ => return fail(405, "only GET and POST are answered".into()),
+    };
     if post {
-        let own = header(request, "Origin").is_none_or(|origin| origin == format!("{}://{host}", if door.https { "https" } else { "http" }));
+        let own = header(request, "Origin").is_none_or(|origin| origin.eq_ignore_ascii_case(&format!("{}://{host}", if door.https { "https" } else { "http" })));
         if !own || header(request, "X-Mando").is_none() {
             return fail(403, "a command must come from the page of this server".into());
         }
@@ -721,10 +720,13 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         Ok(value) => (200, json, value.to_string()),
         Err(error) => failed(error),
     };
-    let body = |request: &mut tiny_http::Request| {
+    let body = |request: &mut tiny_http::Request, limit: u64| {
+        if request.body_length().is_some_and(|length| length as u64 > limit) {
+            return None;
+        }
         let mut body = String::new();
-        request.as_reader().take(1024).read_to_string(&mut body).ok()?;
-        serde_json::from_str::<Value>(&body).ok()
+        request.as_reader().take(limit + 1).read_to_string(&mut body).ok()?;
+        (body.len() as u64 <= limit).then(|| serde_json::from_str::<Value>(&body).ok()).flatten()
     };
     let field = |body: &Option<Value>, name: &str| body.as_ref()?.get(name)?.as_str().map(str::to_string);
     match (post, path.as_str()) {
@@ -737,33 +739,29 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         (false, "/api/settings") => (200, json, table(profile()).to_string()),
         (false, path) if path.starts_with("/api/values?names=") => said(gets(&path["/api/values?names=".len()..])),
         (false, "/api/profile") => (200, json, describe(profile()).to_string()),
-        (true, "/api/layout") => match body(request) {
+        (true, "/api/layout") => match body(request, 1024) {
             Some(wanted) => said(arrange(&wanted)),
             None => fail(400, "the body needs what to change: mode, main, second, size, place, keyboard".into()),
         },
-        (true, "/api/kvm") => match field(&body(request), "mode") {
+        (true, "/api/kvm") => match field(&body(request, 1024), "mode") {
             Some(mode) => said(set(KVM, &mode, false).and_then(|_| state())),
             None => fail(400, "the body needs a mode".into()),
         },
-        (true, "/api/switch") => match field(&body(request), "input") {
+        (true, "/api/switch") => match field(&body(request, 1024), "input") {
             Some(input) => said(switch(&input).map(|()| json!({ "switched": input }))),
             None => fail(400, "the body needs an input".into()),
         },
         (false, "/api/computers") => (200, json, computers::report(&computers::load(computers::file().as_ref(), profile()), profile()).to_string()),
         (true, "/api/computers") => {
             // A list can be longer than the other bodies.
-            let mut body = String::new();
-            let read = request.as_reader().take(16 * 1024).read_to_string(&mut body).is_ok();
-            match serde_json::from_str::<Value>(&body).ok().filter(|_| read).and_then(|body| body.get("computers").cloned()) {
+            match body(request, 16 * 1024).and_then(|body| body.get("computers").cloned()) {
                 Some(list) => said(keep(&list)),
                 None => fail(400, "the body needs the computers, as a list".into()),
             }
         }
         (false, "/api/dashboard") => (200, json, json!({ "settings": dashboard::load(dashboard::file().as_ref(), profile()) }).to_string()),
         (true, "/api/dashboard") => {
-            let mut body = String::new();
-            let read = request.as_reader().take(16 * 1024).read_to_string(&mut body).is_ok();
-            match serde_json::from_str::<Value>(&body).ok().filter(|_| read).and_then(|body| body.get("settings").cloned()) {
+            match body(request, 16 * 1024).and_then(|body| body.get("settings").cloned()) {
                 Some(list) => said(dashboard::checked(&list, profile()).and_then(|names| {
                     dashboard::save(dashboard::file().as_ref(), &names)?;
                     Ok(json!({ "settings": names }))
@@ -773,7 +771,7 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         }
         (false, path) if path.starts_with("/api/settings/") => said(get(&path["/api/settings/".len()..])),
         (true, path) if path.starts_with("/api/settings/") => {
-            let body = body(request);
+            let body = body(request, 1024);
             let confirmed = body.as_ref().and_then(|body| body.get("confirmed")).and_then(Value::as_bool) == Some(true);
             // The other pages show the same setting: they are told what it is now.
             let by = header(request, "X-Mando").unwrap_or_default().to_string();
@@ -933,11 +931,18 @@ fn serve(options: Options) -> io::Result<()> {
             // plain HTTP to HTTPS.
             let server = tiny_http::Server::http(("127.0.0.1", 0)).map_err(|error| bound(https, error))?;
             let inner = server.server_addr().to_ip().map(|inner| inner.port()).ok_or_else(|| io::Error::other("the server has no port"))?;
-            front::open((listens_on(bind, https), https), Some((inner, certificate)), door.clone()).map_err(|error| bound(https, Box::new(error)))?;
-            front::open((listens_on(bind, http), http), None, door.clone()).map_err(|error| bound(http, Box::new(error)))?;
+            front::open((listens_on(bind, https), https), front::Mode::Tls(inner, certificate), door.clone()).map_err(|error| bound(https, Box::new(error)))?;
+            front::open((listens_on(bind, http), http), front::Mode::Redirect, door.clone()).map_err(|error| bound(http, Box::new(error)))?;
             (server, Some(authority))
         }
-        false => (tiny_http::Server::http((listens_on(bind, http), http)).map_err(|error| bound(http, error))?, None),
+        false => {
+            // Plain HTTP goes through `front` too, so it shares the same
+            // connection cap, first-words timeout, stalled-answer and idle bounds.
+            let server = tiny_http::Server::http(("127.0.0.1", 0)).map_err(|error| bound(http, error))?;
+            let inner = server.server_addr().to_ip().map(|inner| inner.port()).ok_or_else(|| io::Error::other("the server has no port"))?;
+            front::open((listens_on(bind, http), http), front::Mode::Plain(inner), door.clone()).map_err(|error| bound(http, Box::new(error)))?;
+            (server, None)
+        }
     };
     let scheme = if with_https { "https" } else { "http" };
     // The port that the scheme implies is not written.
@@ -993,13 +998,20 @@ const WORKERS: usize = 8;
 /// The kind of the answer that is a stream of events.
 const EVENTS: &str = "text/event-stream";
 
+/// Whether an answered request may have changed the monitor, so the watcher
+/// should read it at once: any `POST` that succeeded or failed at the monitor
+/// (e.g. a multi-command write that stopped half way with `503`), never a
+/// refused `4xx`.
+fn wakes_watcher(method: &tiny_http::Method, status: u16) -> bool {
+    *method == tiny_http::Method::Post && (status < 400 || status >= 500)
+}
+
 fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>) {
     {
-        let changes = *request.method() == tiny_http::Method::Post;
-        CHANGING.set(changes);
+        CHANGING.set(*request.method() == tiny_http::Method::Post);
         let (status, kind, body) = answer(&mut request, door);
         CHANGING.set(false);
-        if changes {
+        if wakes_watcher(request.method(), status) {
             // The pages that listen are told what the change made of the monitor.
             nudge();
         }
@@ -1015,7 +1027,11 @@ fn respond(mut request: tiny_http::Request, door: &Door, authority: Option<&str>
             (None, Some(authority)) => (200, "application/x-x509-ca-cert", authority.as_bytes().to_vec()),
             (None, None) => (status, kind, body.into_bytes()),
         };
-        let _ = request.respond(guarded(tiny_http::Response::from_data(body).with_status_code(status), kind));
+        let mut response = guarded(tiny_http::Response::from_data(body).with_status_code(status), kind);
+        if status == 405 {
+            response = response.with_header(tiny_http::Header::from_bytes("Allow", "GET, POST").expect("a fixed header"));
+        }
+        let _ = request.respond(response);
     }
 }
 
@@ -1194,6 +1210,81 @@ mod tests {
         assert_eq!(value("X-Content-Type-Options").as_deref(), Some("nosniff"));
         assert_eq!(value("X-Frame-Options").as_deref(), Some("DENY"));
         assert!(value("Content-Security-Policy").is_some_and(|policy| policy.contains("frame-ancestors 'none'")));
+    }
+
+    /// Sends one raw HTTP request to a real `tiny_http` server handled by `respond` and returns the reply.
+    fn asked(raw: &[u8]) -> String {
+        use std::io::{Read, Write};
+        let server = tiny_http::Server::http(("127.0.0.1", 0)).unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let door = door(Bind::Host, port, false);
+        let handle = std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            super::respond(request, &door, None);
+        });
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+        let text = String::from_utf8_lossy(raw).replace("PORT", &port.to_string());
+        client.write_all(text.as_bytes()).unwrap();
+        let mut reply = String::new();
+        let _ = client.read_to_string(&mut reply);
+        drop(client);
+        let _ = handle.join();
+        reply
+    }
+
+    #[test]
+    fn only_get_and_post_are_answered() {
+        for method in ["OPTIONS", "HEAD", "PUT", "DELETE"] {
+            let raw = format!("{method} / HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\n");
+            let reply = asked(raw.as_bytes());
+            assert!(reply.starts_with("HTTP/1.1 405 "), "{method}: {reply}");
+            assert!(reply.contains("Allow: GET, POST\r\n"), "{method}: {reply}");
+        }
+    }
+
+    #[test]
+    fn a_refused_post_does_not_wake_the_watcher() {
+        *super::NEWS.0.lock().unwrap() = false;
+        let reply = asked(b"POST /api/kvm HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\n");
+        assert!(reply.starts_with("HTTP/1.1 403 "), "{reply}");
+        assert!(!*super::NEWS.0.lock().unwrap());
+    }
+
+    #[test]
+    fn a_post_that_fails_at_the_monitor_still_wakes_the_watcher() {
+        assert!(!super::wakes_watcher(&tiny_http::Method::Get, 200));
+        assert!(!super::wakes_watcher(&tiny_http::Method::Post, 400));
+        assert!(!super::wakes_watcher(&tiny_http::Method::Post, 403));
+        assert!(super::wakes_watcher(&tiny_http::Method::Post, 200));
+        assert!(super::wakes_watcher(&tiny_http::Method::Post, 503));
+    }
+
+    #[test]
+    fn an_oversized_post_body_is_refused_at_once() {
+        use std::io::{Read, Write};
+        let server = tiny_http::Server::http(("127.0.0.1", 0)).unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let door = door(Bind::Host, port, false);
+        let (done, waited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            super::respond(request, &door, None);
+            let _ = done.send(());
+        });
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
+        // Declares a body larger than the limit and sends none of it: the 400 must come back without waiting for body bytes.
+        let head = format!(
+            "POST /api/kvm HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nX-Mando: test\r\nContent-Length: 50000\r\nConnection: close\r\n\r\n"
+        );
+        client.write_all(head.as_bytes()).unwrap();
+        let mut reply = [0u8; 256];
+        let n = client.read(&mut reply).expect("server waited on oversized body");
+        let head = String::from_utf8_lossy(&reply[..n]);
+        assert!(head.starts_with("HTTP/1.1 400 "), "{head}");
+        drop(client);
+        assert!(waited.recv_timeout(std::time::Duration::from_secs(1)).is_ok());
     }
 
     #[test]

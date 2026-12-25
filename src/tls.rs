@@ -57,7 +57,7 @@ fn authority(folder: &Path, computer: &str) -> io::Result<(String, String)> {
     params.not_before = (now - DAY).into();
     params.not_after = (now + DAY * AUTHORITY_DAYS).into();
     let made = (params.self_signed(&pair).map_err(other)?.pem(), pair.serialize_pem());
-    std::fs::create_dir_all(folder)?;
+    crate::computers::ensure_folder(folder)?;
     {
         use std::io::Write;
         let mut options = std::fs::OpenOptions::new();

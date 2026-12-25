@@ -16,6 +16,17 @@ VERSION=latest
 ATTESTATION=auto
 # Where the releases are. Another value is for a copy of the project.
 REPO=${MANDO_REPO:-manuel-alvarez-alvarez/mando}
+case "$REPO" in
+    */*/* | */ | /* | ../* | */.. | *[!0-9A-Za-z._/-]* | '')
+        echo "MANDO_REPO must be owner/repo" >&2
+        exit 2
+        ;;
+    */*) ;;
+    *)
+        echo "MANDO_REPO must be owner/repo" >&2
+        exit 2
+        ;;
+esac
 
 usage() {
     cat <<'USAGE'
@@ -246,6 +257,10 @@ escaped() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
+systemd_escaped() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
+}
+
 # The arguments of the service, one a line.
 arguments() {
     printf '%s\n' serve --bind "$BIND" --http-port "$HTTP_PORT"
@@ -283,7 +298,7 @@ service_start() {
             printf '%s\n' 'Description=mando: the page that controls the monitor'
             printf '%s\n' 'After=network-online.target' ''
             printf '%s\n' '[Service]'
-            printf 'ExecStart="%s" %s\n' "$PROGRAM" "$(arguments | tr '\n' ' ' | sed 's/ $//')"
+            printf 'ExecStart="%s" %s\n' "$(systemd_escaped "$PROGRAM")" "$(arguments | tr '\n' ' ' | sed 's/ $//')"
             printf '%s\n' 'Restart=on-failure' 'RestartSec=5' ''
             printf '%s\n' '[Install]' 'WantedBy=default.target'
         } >"$UNIT"
@@ -451,7 +466,7 @@ the download has    $has"
     fi
     attest "$FETCHED/$packed"
     # Only the program is taken out, whatever else the file may hold.
-    if ! tar -xzf "$FETCHED/$packed" -C "$FETCHED" mando 2>/dev/null || [ ! -x "$FETCHED/mando" ]; then
+    if ! tar -xzf "$FETCHED/$packed" -C "$FETCHED" mando 2>/dev/null || [ ! -f "$FETCHED/mando" ] || [ -L "$FETCHED/mando" ] || [ ! -x "$FETCHED/mando" ]; then
         fail "The download holds no program. Nothing is installed."
         stop
     fi
