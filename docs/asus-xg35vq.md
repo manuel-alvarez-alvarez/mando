@@ -97,6 +97,17 @@ nothing when the read fails. On this monitor a read of `F4`, `F5`, `F6`
 and `F7` answers "unsupported" (*run*), and the capability string lists
 none of them: by the maker's own test this monitor has no such control.
 
+The compiled part of the older program was disassembled too (*read*). It
+writes and reads a monitor only through the standard Windows calls for
+one code and one value. Its ASUS classes hold the codes `DC`, `C6`, `DF`
+and `60`, and a list for saving a GameVisual profile (`10` to `1A`, `87`,
+`8A`, `E0` to `E3`, `F2`, `F3`, and a few more): none is for two
+pictures. Its display library (`pdiDisplay.dll`) has setting names such
+as `PIP_Source` and `PIP_Supported`, with sources like S-Video and
+Composite: they belong to an older general product of Portrait Displays,
+the program's page never asks for them, and which commands, if any, stand
+behind them was not traced.
+
 Consequence for the profile: `smart-contrast` reads `off` while the
 monitor shows two pictures, whatever it was set to.
 
