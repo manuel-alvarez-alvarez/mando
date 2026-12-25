@@ -105,8 +105,11 @@ and `60`, and a list for saving a GameVisual profile (`10` to `1A`, `87`,
 pictures. Its display library (`pdiDisplay.dll`) has setting names such
 as `PIP_Source` and `PIP_Supported`, with sources like S-Video and
 Composite: they belong to an older general product of Portrait Displays,
-the program's page never asks for them, and which commands, if any, stand
-behind them was not traced.
+and nothing uses them here: the names sit in a table of that product's
+saved settings (window position, transparency, hotkeys of a second
+picture), no code of the library refers to one of them by address, and
+the program itself (`DisplayWidget.exe`) names neither the library nor
+what it exports, so it does not load it.
 
 Consequence for the profile: `smart-contrast` reads `off` while the
 monitor shows two pictures, whatever it was set to.
