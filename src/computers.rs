@@ -265,10 +265,12 @@ mod tests {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(load(Some(&target)), defaults());
         // Old leftover temp files from a killed run are cleaned up; fresh ones are left alone.
-        let stale = folder.join(".real.json.tmp-99999");
-        std::fs::write(&stale, "partial").unwrap();
+        let fresh = folder.join(".real.json.tmp-99999");
+        std::fs::write(&fresh, "partial").unwrap();
+        sweep_temps(&folder, "real.json", std::time::Duration::from_secs(3600));
+        assert!(fresh.exists());
         sweep_temps(&folder, "real.json", std::time::Duration::ZERO);
-        assert!(!stale.exists());
+        assert!(!fresh.exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -187,14 +187,19 @@ fn read_idle(mut caller: &TcpStream, piece: &mut [u8], heard: &Heard, idle: Dura
 }
 
 /// Inspects a complete HTTP request head (ending in `\r\n\r\n`) using the
-/// same line and `Content-Length` rules as `tiny_http 0.12`, rejecting
-/// anything the two would parse differently:
+/// same line and `Content-Length` rules as `tiny_http 0.12`, so any head
+/// accepted by both has the exact same boundary:
 /// - non-ASCII bytes or bare `\r` / `\n` (`400`)
 /// - malformed header lines or whitespace in a header name (`400`)
 /// - `Transfer-Encoding` (`411`) or `Connection: upgrade` (`400`)
 /// - `Content-Length` that is not one run of digits (no commas, no sign) or
 ///   conflicting repeated `Content-Length` headers (`400`)
 /// - `Content-Length` over `MAX_BODY` (`413`)
+///
+/// Heads that pass here but are refused by `tiny_http` (such as a bad
+/// request line or an unknown `Expect`) remain safe because `tiny_http 0.12`
+/// closes the connection after answering them (`client.rs:188-223`) and
+/// never reads the forwarded bytes as a follow-up request.
 fn body_length(head: &[u8]) -> Result<usize, &'static str> {
     if !head.is_ascii() {
         return Err("400 Bad Request");
@@ -219,7 +224,6 @@ fn body_length(head: &[u8]) -> Result<usize, &'static str> {
         let Some((name, value)) = trimmed.split_once(':') else {
             return Err("400 Bad Request");
         };
-        let name = name.trim();
         if name.is_empty() || name.bytes().any(|byte| byte.is_ascii_whitespace()) {
             return Err("400 Bad Request");
         }
@@ -247,9 +251,11 @@ fn body_length(head: &[u8]) -> Result<usize, &'static str> {
     Ok(length.unwrap_or(0))
 }
 
-/// Closes the write side after sending a refusal and drains unread bytes for a
-/// short bounded time so the kernel does not send a TCP RST that could drop
-/// the refusal before the caller reads it.
+/// Closes the write side after sending a refusal and drains unread bytes for
+/// up to 1 second and 64 KiB so the kernel does not send a TCP RST that could
+/// drop the refusal for unread bodies up to 64 KiB. On a pipelined connection
+/// (two requests sent before the first answer), refusing the second cuts the
+/// earlier answer.
 fn drain_after_refusal(caller: &TcpStream) {
     let _ = caller.shutdown(Shutdown::Write);
     let mut hears = Until(caller, Instant::now() + Duration::from_secs(1));
@@ -768,6 +774,7 @@ mod tests {
             (list_cl.as_bytes(), "HTTP/1.1 400 "),
             (bare_lf.as_bytes(), "HTTP/1.1 400 "),
             (upgrade_cl.as_bytes(), "HTTP/1.1 400 "),
+            (b"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length : 5\r\n\r\nhello", "HTTP/1.1 400 "),
             (b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Bad: a\rb\r\n\r\n", "HTTP/1.1 400 "),
             (big_head.as_bytes(), "HTTP/1.1 431 "),
         ];
