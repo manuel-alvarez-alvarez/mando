@@ -69,6 +69,31 @@ compare a write with the monitor's own menu.
 - What the program names and this monitor does not list (`87`, `E0`, `E1`,
   `E3`, `E7`, `E8`), and the lighting (Aura): no code for it is listed.
 
+## Two pictures: not reachable (*run*, reads only)
+
+The monitor has picture-in-picture and picture-by-picture in its own menu.
+On 2026-12-25 the owner changed them there, and every code from `00` to
+`FF` was read before and after each step:
+
+| Step in the menu | What changed in the reads |
+| --- | --- |
+| PIP on (twice) | `52` ("last changed") said `E5` once; `E4` (smart contrast) went from on to off; `02` said "something changed" |
+| Source of the small picture, HDMI to DisplayPort | nothing |
+| PIP to PBP | `52` said `E5` once; nothing else |
+| PIP off | `E4` back to on; nothing else |
+
+`E5` itself read 0 at every step, and the capability string stayed the
+same. No code holds the mode, the source, the size or the place.
+
+`E5` answers a read (maximum 1) and is not in the capability string; ASUS'
+program for this model does not name it. It was never written: that would
+be a guess. The codes that newer ASUS monitors use for two pictures (`F4`,
+`F5`, `F6`, by the table of DisplayWidget Center as others have published
+it) answer "unsupported" here.
+
+Consequence for the profile: `smart-contrast` reads `off` while the
+monitor shows two pictures, whatever it was set to.
+
 ## What the program does with it (*run*)
 
 - `mando monitor`, `status`, `list`, `get`, and `set volume`.
