@@ -87,9 +87,15 @@ same. No code holds the mode, the source, the size or the place.
 
 `E5` answers a read (maximum 1) and is not in the capability string; ASUS'
 program for this model does not name it. It was never written: that would
-be a guess. The codes that newer ASUS monitors use for two pictures (`F4`,
-`F5`, `F6`, by the table of DisplayWidget Center as others have published
-it) answer "unsupported" here.
+be a guess.
+
+ASUS' newer program, DisplayWidget Center (*read*, never run; the Windows
+installer of December 2026, sha256 `9093d7ea...175799`), does drive two
+pictures on newer models: mode `F4` (`GetPxPMode`, `SetPxPMode`), sources
+`F5` and `F6`, size and sound `F7`. Its page reads `F4` first and offers
+nothing when the read fails. On this monitor a read of `F4`, `F5`, `F6`
+and `F7` answers "unsupported" (*run*), and the capability string lists
+none of them: by the maker's own test this monitor has no such control.
 
 Consequence for the profile: `smart-contrast` reads `off` while the
 monitor shows two pictures, whatever it was set to.
