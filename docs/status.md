@@ -80,8 +80,8 @@ temporary servers and a scratch home, reads only:
 Not run: the new TLS and plain HTTP `front.rs` on Linux or on the Radxa
 (it is built there, not here) or from a phone or a browser other than
 Chrome; the limit of 128 connections; a page that stops reading its
-stream, other than in a unit test; the direct mDNS reply, refused to an
-asker beyond the local network, which was never verified before either;
+stream, other than in a unit test; the direct mDNS reply refused to an
+asker beyond the local network;
 `install.ps1` on Windows.
 
 Left as it is, for the owner to weigh:
@@ -119,6 +119,34 @@ Left as it is, for the owner to weigh:
 - Nothing checks the crates for known flaws by itself: `cargo audit` is
   run by hand. Dependabot proposes newer crates, but could not have
   fixed a crate that pins an old one.
+
+## The name `mando.local` on the owner's Wi-Fi, 2026-12-26
+
+The owner: the page by the name is flaky and does not come up on the
+phone; by the address everything is fine. Measured (*run*) between the
+Mac, on a cable, and the Radxa with release 0.1.2, on Wi-Fi at 5 GHz:
+
+| Sent | Arrived |
+| --- | --- |
+| 300 pings to the board | 300 |
+| 100 UDP packets to the board alone | 100 |
+| 100 multicast UDP packets to the board | 57, and 57 again |
+| 100 multicast UDP packets from the board, heard on the Mac's cable | 100 |
+| the same, heard on the Mac's Wi-Fi (same channel, strong signal) | 85 |
+| `mando.local` asked by multicast with `dig`, 40 times | 25 answered |
+| the same from port 5353, as a phone asks, 40 times | 22 answered |
+| the same sent straight to the board, 15 times | 15 answered |
+
+So the Wi-Fi loses the packets sent to every device, and the board loses
+more of them than the Mac. Why is not known: the router, the board's
+radio (it reports the slowest receive rate, with power saving off), or
+both. *Inferred*, not run: a device that looks for the board by its
+address also starts with such a packet, and may wait a second for it.
+
+The answerer now asks less of those packets (`docs/architecture.md`,
+"The name"): *run* on the Mac alone. Not run: the new build on the
+Radxa, a phone, and whether the name fails less often with it. Not
+tried: the board on 2.4 GHz or in another place.
 
 ## Written and not verified on the real monitor
 

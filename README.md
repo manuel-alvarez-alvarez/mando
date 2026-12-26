@@ -113,6 +113,11 @@ port: `http://mando.local`, or `https://mando.local` with `--https`. The
 program answers for the name `mando.local` itself, whatever the computer
 is called.
 
+If the name works one moment and not the next, the Wi-Fi is losing the
+questions for it. The address of the computer in numbers always works,
+for example `https://192.168.1.144`: tell your router to always give that
+computer the same address, and keep it as a bookmark.
+
 There is **no password**. With `lan`, anyone on your network can change
 the monitor; with `all`, anyone who reaches the computer, from the
 internet too if your router lets them in.
