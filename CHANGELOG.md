@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.3](https://github.com/manuel-alvarez-alvarez/mando/compare/v0.1.2...v0.1.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* **mdns:** ask less of a Wi-Fi that loses multicast ([#16](https://github.com/manuel-alvarez-alvarez/mando/issues/16)) ([1b77a2b](https://github.com/manuel-alvarez-alvarez/mando/commit/1b77a2b0a9d74b6a81ea68a60efeb6fce22a4af0))
+* **server:** bound idle connections, reject bad methods, harden writes ([#14](https://github.com/manuel-alvarez-alvarez/mando/issues/14)) ([1d8fd95](https://github.com/manuel-alvarez-alvarez/mando/commit/1d8fd958439c3e88dacae5ffed36392c472e9667))
+* **server:** close what a security review found ([#12](https://github.com/manuel-alvarez-alvarez/mando/issues/12)) ([ca41cf2](https://github.com/manuel-alvarez-alvarez/mando/commit/ca41cf2cd39c8c8b1ad1932cf5af814676ae6fff))
+
 ## [0.1.2](https://github.com/manuel-alvarez-alvarez/mando/compare/v0.1.1...v0.1.2) (2026-12-24)
 
 
