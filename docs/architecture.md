@@ -246,7 +246,7 @@ HTTPS certificate covers them.
 
 A question is sent to every device at once, and a Wi-Fi sends such a
 packet a single time, with no check that it arrived. On the owner's
-network the board heard 57 of 100 of them (see `docs/platforms.md`), and
+network the board heard 57 of 100 of them (see `docs/status.md`), and
 the name then fails or takes seconds. The program cannot hear a question
 that did not arrive; it does two things so that fewer are needed:
 
