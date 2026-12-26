@@ -244,14 +244,32 @@ network both answer; which one a device reaches is then not defined. The
 `Door` accepts `mando` and `mando.local` as names of the server, and the
 HTTPS certificate covers them.
 
-Verified with the system resolvers of macOS (the Mac resolving a board on
-the network, and itself). The direct reply to an asker that is not a
-multicast DNS program (a question from another port than 5353) got no
-answer in one try with a script and is not verified. A resolver keeps an
-answer for two minutes: after the server moves to another computer, the
-old address is used that long. A direct reply goes only to an asker with
-an address of a local network: the address of a question can be written
-by anyone, and the program answers no stranger in another's name.
+A question is sent to every device at once, and a Wi-Fi sends such a
+packet a single time, with no check that it arrived. On the owner's
+network the board heard 57 of 100 of them (see `docs/status.md`), and
+the name then fails or takes seconds. The program cannot hear a question
+that did not arrive; it does two things so that fewer are needed:
+
+- A multicast DNS program keeps the answer for 75 minutes (`KEPT`), not
+  the two minutes usual for the name of a computer. The price: after the
+  address changes, or the server moves to another computer, a device may
+  use the old address that long.
+- A question that allows it (the upper bit of its class, which Apple's
+  systems set on a first question) is answered to the asker alone as
+  well as to everyone. A Wi-Fi sends a packet for one device again until
+  it arrives.
+
+Verified (*run*) with the system resolvers of macOS (the Mac resolving a
+board on the network, and itself). The direct reply to an asker that is
+not a multicast DNS program (a question from another port than 5353):
+*run* with `dig` from the Mac against release 0.1.2 on the Radxa, 15 of
+15 when sent straight to the board. The answer to the asker alone and
+the 75 minutes: *run* on the Mac against a test server on the same Mac
+(5 of 5, read from the packet), and not on the Radxa nor from a phone.
+An asker that is no multicast DNS program keeps its answer for two
+minutes, as before. An answer to the asker alone, of either kind, goes
+only to an address of a local network: the address of a question can be
+written by anyone, and the program answers no stranger in another's name.
 
 ## Front and HTTPS (`front.rs`, `tls.rs`, not on Windows)
 
