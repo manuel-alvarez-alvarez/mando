@@ -107,9 +107,9 @@ fn outputs() -> io::Result<Value> {
 
 /// Keeps the output for the commands from now on; none is Automatic. With
 /// the channel held, so that no command is under way on the other one.
-fn choose(wanted: Option<&str>) -> io::Result<Value> {
+fn choose(wanted: Option<&str>, automatic: &str) -> io::Result<Value> {
     let _one = channel();
-    outputs::choose(backend::outputs()?, wanted)
+    outputs::choose(backend::outputs()?, wanted, automatic)
 }
 
 /// The name of the setting of the KVM, for `mando kvm` and `/api/kvm`.
@@ -761,8 +761,8 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         },
         (false, "/api/outputs") => said(outputs()),
         (true, "/api/outputs") => match body(request, 1024).as_ref().and_then(|body| body.get("output")) {
-            Some(Value::Null) => said(choose(None)),
-            Some(Value::String(id)) => said(choose(Some(id))),
+            Some(Value::Null) => said(choose(None, "null")),
+            Some(Value::String(id)) => said(choose(Some(id), "null")),
             _ => fail(400, "the body needs an output: its id, or null for Automatic".into()),
         },
         (false, "/api/computers") => (200, json, computers::report(&computers::load(computers::file().as_ref(), profile()), profile()).to_string()),
@@ -1085,8 +1085,8 @@ fn main() {
         ["computers"] => Ok(show(computers::report(&computers::load(computers::file().as_ref(), profile()), profile()))),
         ["monitor"] => monitor().map(show),
         ["outputs"] => outputs().map(show),
-        ["output", "auto"] => choose(None).map(show),
-        ["output", id] => choose(Some(id)).map(show),
+        ["output", "auto"] => choose(None, "auto").map(show),
+        ["output", id] => choose(Some(id), "auto").map(show),
         ["computer", "add", name, input, keyboard] => edited(name, Some((input, keyboard))).map(show),
         ["computer", "remove", name] => edited(name, None).map(show),
         ["serve", said @ ..] => options(said).and_then(serve),
@@ -1477,6 +1477,9 @@ mod tests {
         for wrong in [r#"{"output": "hdmi-9"}"#, r#"{"output": 3}"#, "{}", "nonsense"] {
             assert_eq!(posted("/api/outputs", wrong).0, 400, "{wrong}");
         }
+        // The error offers what this caller can send: over HTTP Automatic is null, and "auto" is no output.
+        let (status, answer) = posted("/api/outputs", r#"{"output": "auto"}"#);
+        assert_eq!((status, &answer["error"]), (400, &"'auto' is not a video output of this computer: usb-c-3, usb-c-1, null".into()));
         assert_eq!(in_use(), "usb-c-1");
     }
 
