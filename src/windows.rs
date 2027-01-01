@@ -6,6 +6,8 @@
 //! `PHL_SetOSD("EXT_OP_E2A0_15_KVM", value)`. That program must be running,
 //! and a private setting cannot be read. Whether the service takes the value
 //! of the monitor as it is, for every setting, is not known.
+//! The outputs are the physical monitors; their names and the choice among
+//! them are in `outputs.rs`, where tests reach them.
 //! Compiled and not yet run on a real machine.
 
 use std::io;
@@ -21,10 +23,9 @@ use windows_sys::Win32::Devices::Display::{
 };
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, LPARAM, RECT};
-use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
 
-use crate::monitors::{nothing, recognize, Found, ALL};
-use crate::outputs::{unusable, Opened, Output};
+use crate::outputs::{by_device, listed, opened_or_all, Opened, Output};
 use crate::profile::{Link, Profile};
 use crate::settings::{Code, Setting};
 
@@ -33,7 +34,8 @@ const PORTS: std::ops::RangeInclusive<u16> = 10010..=10019;
 /// The end of a SignalR message in the JSON protocol.
 const END: char = '\u{1e}';
 
-struct Windows;
+/// The channel to some physical monitors: the chosen one alone, or all of them.
+struct Windows(Vec<Physical>);
 
 fn invoke(target: &str, arguments: Value) -> io::Result<()> {
     for port in PORTS {
@@ -82,28 +84,61 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, list:
     1
 }
 
-/// The first physical monitor for which `action` succeeds.
-fn first_monitor<T>(action: impl Fn(HANDLE) -> Option<T>) -> io::Result<T> {
-    let mut monitors: Vec<HMONITOR> = Vec::new();
-    unsafe {
-        EnumDisplayMonitors(null_mut(), std::ptr::null(), Some(collect), &mut monitors as *mut _ as LPARAM);
-        for monitor in monitors {
-            let mut count = 0u32;
-            if GetNumberOfPhysicalMonitorsFromHMONITOR(monitor, &mut count) == 0 || count == 0 {
-                continue;
-            }
-            let mut physical: Vec<PHYSICAL_MONITOR> = vec![std::mem::zeroed(); count as usize];
-            if GetPhysicalMonitorsFromHMONITOR(monitor, count, physical.as_mut_ptr()) == 0 {
-                continue;
-            }
-            let result = physical.iter().find_map(|one| action(one.hPhysicalMonitor));
-            DestroyPhysicalMonitors(count, physical.as_ptr());
-            if let Some(value) = result {
-                return Ok(value);
-            }
-        }
+/// A handle to one physical monitor, closed when it is dropped.
+struct Physical(PHYSICAL_MONITOR);
+
+impl Drop for Physical {
+    fn drop(&mut self) {
+        unsafe { DestroyPhysicalMonitors(1, &self.0) };
     }
-    Err(io::Error::other("no monitor answered on its control channel"))
+}
+
+/// The physical monitors behind one Windows display.
+fn physical(display: HMONITOR) -> Vec<Physical> {
+    let mut count = 0u32;
+    unsafe {
+        if GetNumberOfPhysicalMonitorsFromHMONITOR(display, &mut count) == 0 || count == 0 {
+            return Vec::new();
+        }
+        let mut monitors: Vec<PHYSICAL_MONITOR> = vec![std::mem::zeroed(); count as usize];
+        if GetPhysicalMonitorsFromHMONITOR(display, count, monitors.as_mut_ptr()) == 0 {
+            return Vec::new();
+        }
+        monitors.into_iter().map(Physical).collect()
+    }
+}
+
+/// The device name of a Windows display, `\\.\DISPLAY1`; empty where Windows
+/// does not give it.
+fn device(display: HMONITOR) -> String {
+    let mut info: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if unsafe { GetMonitorInfoW(display, (&raw mut info).cast()) } == 0 {
+        return String::new();
+    }
+    let length = info.szDevice.iter().position(|one| *one == 0).unwrap_or(info.szDevice.len());
+    String::from_utf16_lossy(&info.szDevice[..length])
+}
+
+/// The physical monitors, each with the `id` of its output. Nothing is sent to
+/// any of them here.
+fn monitors() -> Vec<(String, Physical)> {
+    let mut displays: Vec<HMONITOR> = Vec::new();
+    unsafe {
+        EnumDisplayMonitors(null_mut(), std::ptr::null(), Some(collect), &mut displays as *mut _ as LPARAM);
+    }
+    by_device(displays.into_iter().map(|display| (device(display), physical(display))).collect())
+}
+
+fn link(monitors: Vec<Physical>) -> Box<dyn Link> {
+    Box::new(Windows(monitors))
+}
+
+impl Windows {
+    /// The first of these monitors for which `action` succeeds.
+    fn first<T>(&self, action: impl Fn(HANDLE) -> Option<T>) -> io::Result<T> {
+        self.0.iter().find_map(|one| action(one.0.hPhysicalMonitor)).ok_or_else(|| io::Error::other("no monitor answered on its control channel"))
+    }
 }
 
 impl Link for Windows {
@@ -114,7 +149,7 @@ impl Link for Windows {
                 format!("Windows cannot read {}: it is a private setting of the maker", setting.name),
             ));
         };
-        first_monitor(|handle| {
+        self.first(|handle| {
             let (mut current, mut maximum) = (0u32, 0u32);
             let ok = unsafe { GetVCPFeatureAndVCPFeatureReply(handle, code, null_mut(), &mut current, &mut maximum) };
             (ok != 0).then_some((maximum as u16, current as u16))
@@ -123,14 +158,14 @@ impl Link for Windows {
     fn set(&mut self, setting: &Setting, value: u16) -> io::Result<()> {
         match setting.code {
             Code::Vcp(code) => {
-                first_monitor(|handle| (unsafe { SetVCPFeature(handle, code, value as u32) } != 0).then_some(()))
+                self.first(|handle| (unsafe { SetVCPFeature(handle, code, value as u32) } != 0).then_some(()))
             }
             Code::Tpv(_) => invoke("PHL_SetOSD", json!([setting.philips, value])),
         }
     }
     /// Windows asks the whole capability string itself, which takes some seconds.
     fn model(&mut self) -> Option<String> {
-        first_monitor(|handle| {
+        self.first(|handle| {
             let mut length = 0u32;
             if unsafe { GetCapabilitiesStringLength(handle, &mut length) } == 0 || length == 0 {
                 return None;
@@ -145,25 +180,14 @@ impl Link for Windows {
     }
 }
 
-/// This system does not list its outputs yet.
+/// The physical monitors, each asked its model.
 pub fn outputs() -> io::Result<Vec<Output>> {
-    Ok(Vec::new())
+    Ok(listed(monitors().into_iter().map(|(id, one)| (id, link(vec![one]))).collect()))
 }
 
-/// The monitor, and its profile by the model it names. Where Windows cannot
-/// read the model, the first profile is taken, as before there were profiles:
-/// nothing of this file has run on a real machine.
+/// The monitor on the chosen output, or without a choice every monitor, each
+/// command going to the first that answers. Private settings go to the Philips
+/// service, whatever the choice.
 pub fn open(expected: Option<&'static Profile>, chosen: Option<&str>) -> io::Result<Opened> {
-    if let Some(id) = chosen {
-        return Err(unusable(id, "cannot be used: mando does not list the outputs of Windows yet"));
-    }
-    let mut monitor = Windows;
-    if let Some(profile) = expected {
-        return Ok((Box::new(monitor), profile, None));
-    }
-    match recognize(&mut monitor, None) {
-        Found::Known(profile) => Ok((Box::new(monitor), profile, None)),
-        Found::Unknown(model) => Err(nothing(&[model], "")),
-        Found::Silent => Ok((Box::new(monitor), ALL[0], None)),
-    }
+    opened_or_all(monitors(), link, expected, chosen)
 }

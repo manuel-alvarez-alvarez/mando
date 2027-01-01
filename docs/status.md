@@ -52,6 +52,11 @@ displays after a restart. Linux was type-checked from the Mac (with a
 stand-in for the C compiler, so nothing was linked) and Windows compiled;
 neither was run.
 
+The list of the video outputs of Windows (2027-01-01) compiles and was never
+run. Its names and its selection ran on the Mac only, in unit tests with
+made-up monitors. No Win32 call of it ran. What it does is in
+`platforms.md`.
+
 ## The video outputs of Linux, 2027-01-01
 
 Not run on a real Linux computer, and not on the Radxa. Run on the Mac with

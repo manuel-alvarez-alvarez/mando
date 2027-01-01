@@ -68,7 +68,7 @@ there; it does the same.
   tiles. Choose "Add settings", then drag a setting to its place; drag a
   tile to move it, or back down to take it off. Every device shows the
   same ones.
-- **Settings**: on a Mac or Linux, the video output that leads to the monitor
+- **Settings**: the video output that leads to the monitor
   (Automatic, or one you choose), your computers (a name, the input of its picture, the USB
   port of its keyboard), every setting of the monitor with a search, and
   how to install the page as an app with its own icon.
@@ -167,8 +167,8 @@ On a computer with more than one display, `mando` uses the first supported
 monitor. To choose another, open Settings, "Video output", or run
 `mando outputs` and `mando output <id>`. The choice stays after a restart.
 If the chosen monitor does not answer, no other one is used in its place:
-`mando output auto` returns to Automatic. Windows has no such list yet. The
-list of Linux was never run on a real Linux computer.
+`mando output auto` returns to Automatic. The lists of Linux and Windows
+were never run on a real machine; `docs/platforms.md` tells their limits.
 
 Details for each system, and what is known to work, are in
 [`docs/platforms.md`](docs/platforms.md) and [`docs/status.md`](docs/status.md).
