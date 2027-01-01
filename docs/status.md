@@ -38,7 +38,13 @@ only external display; a scratch home, reads only:
 Run with made-up displays only, in unit tests over HTTP or in headless
 Chrome against a stand-in server: two and more displays, one with no
 profile, one that does not answer, one that is unplugged, and every open
-page following a change to another monitor.
+page following a change to another monitor, also with a question open, in
+the middle of a drag and with a change of the layout on its way.
+
+Found by those checks and fixed: since the values are read together (pull
+request 5), the page opened no question for a setting with a warning and
+did not send it. With the fix the question opens and a "yes" writes once,
+to the stand-in server; not run on the real monitor.
 
 Not run: a second real display, a display on HDMI, a dock, a Mac other
 than this one, unplugging the chosen monitor, the order of several

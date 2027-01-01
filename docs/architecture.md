@@ -374,7 +374,12 @@ step, no framework.
   group is hidden when the list is empty. While the monitor does not
   answer the other groups rest and this one does not, since the choice can
   be what is wrong. A page whose state comes from another output than
-  before loads itself again, so every open page shows the new monitor.
+  before loads itself again, so every open page shows the new monitor,
+  also in the middle of a drag, a change or a question (`moved`). Any other
+  state that comes then is asked for again after it (`catchUp`), since the
+  server tells each state once. After the "yes" to a warning the page asks
+  for the state before it writes: the question was about the monitor it
+  was drawn for.
 - It asks `GET /api/profile` first and draws only what the monitor can do.
   A profile without `screen` gets the Settings view alone.
 - Labels and help texts are in the object `COPY`, keyed by setting name. A

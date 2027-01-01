@@ -616,6 +616,7 @@
       el.classList.remove('lifted'); document.getElementById('stage').classList.remove('dragging'); document.getElementById('tray').classList.remove('over');
       for (const zone of document.querySelectorAll('.zone')) zone.remove();
       if (dropped && over) drop(input, over.id === 'tray' ? 'tray' : over.dataset.zone);
+      catchUp();
     };
     el.addEventListener('pointerup', (event) => end(event, true));
     el.addEventListener('pointercancel', (event) => end(event, false));
@@ -719,8 +720,28 @@
     mark.lastElementChild.textContent = on ? (monitor ? monitor.name : 'Connected') : 'No answer';
   }
 
+  // A state that came while a drag, a change or a question was under way. The server tells each state
+  // once, so it is asked for again when the page is free.
+  let late = false;
+  function catchUp() {
+    if (!late || busy || hand || dialog.open) return;
+    late = false; refresh();
+  }
+  dialog.addEventListener('close', catchUp);
+
+  // Whether a state is of another monitor, or of another output: a second monitor of the same model has
+  // values of its own. Then everything is asked again, whatever is under way: it was meant for the one before.
+  function moved(now) {
+    if (!now.monitor) return false;
+    const from = now.output ?? null;
+    if (output === undefined) output = from;
+    if (from === output && (!monitor || now.monitor === monitor.id)) return false;
+    location.reload();
+    return true;
+  }
+
   async function refresh(forced) {
-    if (!forced && (busy || hand)) return;
+    if (!forced && (busy || hand)) { late = true; return; }
     try {
       take(await call('/api/state'), forced);
     } catch (error) { missed(); }
@@ -729,15 +750,11 @@
   // An answer of the monitor about its state, asked for here or sent by the server.
   function take(now, forced) {
       if (now.error) throw new Error(now.error);
-      // Another monitor than the page was drawn for: everything is asked again.
-      if (monitor && now.monitor && now.monitor !== monitor.id) return location.reload();
-      // The same for another output: a second monitor of the same model has values of its own.
-      if (output === undefined) output = now.output ?? null;
-      else if ((now.output ?? null) !== output) return location.reload();
+      if (moved(now)) return;
       // An answer without the layout is half an answer: a read was missed. Unless this monitor has none to give.
       if (!now.layout && monitor && !monitor.screen) { showSettingsOnly(); now.layout = null; }
       else if (!now.layout) throw new Error('no layout');
-      if (!forced && (busy || hand)) return;
+      if (!forced && (busy || hand)) { late = true; return; }
       if (now.layout) showState(now);
       if (here !== true) { here = true; link(true); showOutputs(); document.getElementById('away').hidden = true; rest(false); document.getElementById('tiles').inert = false; if (view === 'settings') arrange(); readTiles(); }
       misses = 0;
@@ -761,8 +778,9 @@
     if (events || document.hidden || !window.EventSource) return;
     events = new EventSource('/api/events');
     events.onmessage = (event) => {
-      if (busy || hand || dialog.open) return;
-      try { take(JSON.parse(event.data)); } catch (error) { missed(); }
+      let now; try { now = JSON.parse(event.data); } catch (error) { return missed(); }
+      if (busy || hand || dialog.open) { if (!moved(now)) late = true; return; }
+      try { take(now); } catch (error) { missed(); }
       // Another page may have chosen: the list in view follows.
       if (view === 'settings' && current === 'outputs') showOutputs();
     };
@@ -820,6 +838,7 @@
     try {
       const now = await call('/api/layout', wanted);
       busy--;
+      if (moved(now)) return;
       if (now.layout) showState(now); else setTimeout(refresh, 800);
       const kept = now.layout && ['mode', 'main', 'second'].some((field) => wanted[field] && now.layout[field] !== wanted[field]);
       hint.className = kept ? 'hint bad' : 'hint';
@@ -827,6 +846,7 @@
       if (!kept && now.layout) showState(now);
       if (kept) setTimeout(() => { hint.className = 'hint'; if (state) showState(state); }, 4000);
       forget(['input', 'pip', 'sound']);
+      catchUp();
     } catch (error) {
       busy--; showState(before);
       hint.className = 'hint bad'; hint.textContent = 'That did not work: ' + error.message + '.';
@@ -1109,6 +1129,10 @@
         const title = setting.kind === 'action' ? label(setting) + '?' : label(setting) + ': ' + valueWord(setting, wanted) + '?';
         const sure = await ask(title, sentence(setting.warning), setting.kind === 'action' ? verb(setting) : 'Set to ' + valueWord(setting, wanted));
         if (!sure) { if (row.value !== undefined) row.show(row.value); return; }
+        // The question was about the monitor of this page. Another program may have chosen another one
+        // meanwhile, and the server tells that within seconds, not at once: so it is asked first.
+        try { if (moved(await call('/api/state'))) return; }
+        catch (error) { say('Not sent: ' + sentence(error.message), 'bad'); if (row.value !== undefined) row.show(row.value); return; }
       }
       row.busy = true; if (!quiet) say('Sending');
       try {
