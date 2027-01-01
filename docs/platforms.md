@@ -8,8 +8,8 @@
 
 The backend's `open(expected, chosen)` returns the link and the profile of
 the display it recognized (`monitors::recognize`), and the `id` of its
-video output. `outputs()` lists the outputs: on macOS only, an empty list
-on Linux and Windows.
+video output. `outputs()` lists the outputs: on macOS and Windows, an empty
+list on Linux.
 
 ## macOS
 
@@ -113,10 +113,31 @@ Working with it:
 - The model comes from the system's capability-string call, which reads
   the whole string and is slower. If the display says nothing, the first
   profile is assumed.
+- The service of the Philips program selects its own monitor for private
+  settings. The chosen video output does not change that: with two Philips
+  monitors, `kvm` and the other private writes can reach the one that was
+  not chosen.
 - `--https` is refused: the TLS crates are not built for Windows.
 - Not a Windows service: those run in a session without a screen, where
   the monitor interface returns nothing. The installer uses the user's
   `Run` key.
+
+### The outputs of Windows (compiles, never run)
+
+The list of the outputs compiles and was never run. What is said here is
+*inferred* from the documentation of Microsoft.
+
+- Each physical monitor is one output
+  (`GetPhysicalMonitorsFromHMONITOR`). Its `id` comes from the device name
+  of its Windows display (`GetMonitorInfoW`): `\\.\DISPLAY1` is
+  `display-1`. A second monitor behind that display is `display-1-2`.
+- The `id` is not the monitor's. Windows can give another number to a
+  display, and its documentation states no order for the monitors behind
+  one display. So a chosen output is asked its model for each command,
+  which takes some seconds.
+- A chosen output that is absent or names no model is an error.
+- Automatic sends each command to the first monitor that answers it. With
+  several monitors, that can be another one than the list marks as in use.
 
 Check that it still compiles after a change:
 
