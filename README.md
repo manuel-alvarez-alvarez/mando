@@ -16,7 +16,7 @@ small program with a command line and a web page.
 | Philips Evnia 49M2C8900 | Full, Split, Corner (3 sizes, 4 corners) | USB-C or USB upstream | follows the computer | all 78 |
 
 The monitor is recognized by the model it reports, so nothing has to be
-chosen by hand. On a Mac with several displays you can choose the output. A monitor that is not in the table is not touched: `mando` sends
+chosen by hand. On a Mac or a Linux computer with several displays you can choose the output. A monitor that is not in the table is not touched: `mando` sends
 a monitor only commands known to be its own. Another model is one folder
 of code and one line: see [`docs/adding-a-monitor.md`](docs/adding-a-monitor.md),
 and [`docs/philips-49m2c8900.md`](docs/philips-49m2c8900.md) for all that
@@ -68,7 +68,7 @@ there; it does the same.
   tiles. Choose "Add settings", then drag a setting to its place; drag a
   tile to move it, or back down to take it off. Every device shows the
   same ones.
-- **Settings**: on a Mac, the video output that leads to the monitor
+- **Settings**: on a Mac or Linux, the video output that leads to the monitor
   (Automatic, or one you choose), your computers (a name, the input of its picture, the USB
   port of its keyboard), every setting of the monitor with a search, and
   how to install the page as an app with its own icon.
@@ -163,12 +163,12 @@ the control channel (DDC/CI) is inside the video cable.
 | Linux, 64-bit ARM and PC | yes | yes |
 | Windows, 64-bit PC | experimental | yes |
 
-On a Mac with more than one display, `mando` uses the first supported
+On a computer with more than one display, `mando` uses the first supported
 monitor. To choose another, open Settings, "Video output", or run
 `mando outputs` and `mando output <id>`. The choice stays after a restart.
 If the chosen monitor does not answer, no other one is used in its place:
-`mando output auto` returns to Automatic. Linux and Windows have no such
-list yet.
+`mando output auto` returns to Automatic. Windows has no such list yet. The
+list of Linux was never run on a real Linux computer.
 
 Details for each system, and what is known to work, are in
 [`docs/platforms.md`](docs/platforms.md) and [`docs/status.md`](docs/status.md).

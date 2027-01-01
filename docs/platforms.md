@@ -8,8 +8,8 @@
 
 The backend's `open(expected, chosen)` returns the link and the profile of
 the display it recognized (`monitors::recognize`), and the `id` of its
-video output. `outputs()` lists the outputs: on macOS only, an empty list
-on Linux and Windows.
+video output. `outputs()` lists the outputs: on macOS and Linux, an empty
+list on Windows.
 
 ## macOS
 
@@ -53,7 +53,7 @@ handles it: see "Who may connect" in `architecture.md`.
 
 ## Linux
 
-The backend tries each `/dev/i2c-*`. A bus that refuses one write is left
+Without a chosen output the backend tries each `/dev/i2c-*`. A bus that refuses one write is left
 for last, which brought the first command from 6 s to under 1 s. The user
 needs access to the device files, usually by the group `i2c`:
 
@@ -71,6 +71,33 @@ sudo sysctl --system
 
 HTTPS and the capability check for the model are built in; no `ddcutil`
 is needed.
+
+### The outputs and their buses
+
+The list of outputs (`src/drm.rs`) has each external connector of
+`/sys/class/drm`: `card0-HDMI-A-1` is `HDMI-A-1`, with the `id` `hdmi-a-1`.
+Its `status` file says whether a display is connected. Internal panels
+(`eDP`, `LVDS`, `DSI`, `DPI`, `SPI`), `Virtual` and `Writeback` are left
+out. A connector leads to its I2C bus in one of two ways:
+
+1. A link named `ddc` in its folder points to the bus: `i2c-3`. The driver
+   names the bus of the connector's control channel there (*read*:
+   `drm_sysfs.c` of the kernel).
+2. Without that link, a folder `i2c-7` inside it is the bus, as the AUX
+   channel of a DisplayPort (*read*: `drm_dp_aux_register` of the kernel
+   puts the bus under the device the driver gives, and `i915` gives the
+   connector).
+
+Some drivers say neither. The connector then shows no model, and a monitor
+that answers on such a bus is in the list under the bus name, `i2c-5`.
+The Radxa's HDMI may be one of these (*inferred*, not run).
+
+The number of a bus can change after a restart, or when a module loads. A
+chosen connector (`hdmi-a-1`) finds its bus again each time. A chosen bus
+(`i2c-5`) can then be another bus: choose again.
+
+A connector with no cable is asked nothing. A chosen connector opens its own
+bus only. None of this was run on a real Linux computer.
 
 ### The owner's Radxa Zero 3W
 

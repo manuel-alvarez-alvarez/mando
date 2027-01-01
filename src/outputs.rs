@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 use crate::monitors::{nothing, recognize, Found};
 use crate::monitors::of_model;
 use crate::profile::{Link, Profile};
@@ -30,7 +30,7 @@ pub struct Output {
 pub type Opened = (Box<dyn Link>, &'static Profile, Option<String>);
 
 /// A display that a backend can reach: the `id` of its output, and its channel.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub type Display = (String, Box<dyn Link>);
 
 fn bad(message: String) -> io::Error {
@@ -39,6 +39,10 @@ fn bad(message: String) -> io::Error {
 
 /// The name of an output for a person: `usb-c-3` is "USB-C 3".
 pub fn named(id: &str) -> String {
+    // A connector of Linux has the name the kernel gives it.
+    if ["hdmi-a-", "hdmi-b-", "dp-", "dvi-i-", "dvi-d-", "dvi-a-", "vga-"].iter().any(|start| id.starts_with(start)) {
+        return id.to_ascii_uppercase();
+    }
     for (start, name) in [("usb-c", "USB-C"), ("hdmi", "HDMI"), ("displayport", "DisplayPort"), ("display", "Display")] {
         if let Some(rest) = id.strip_prefix(start).filter(|rest| rest.is_empty() || rest.starts_with('-')) {
             return format!("{name}{}", rest.replace('-', " "));
@@ -136,7 +140,7 @@ pub fn listed(displays: Vec<Display>) -> Vec<Output> {
 
 /// The monitor for the commands: the display on the chosen output and no
 /// other, or without a choice the first one with a profile.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub fn opened(mut displays: Vec<Display>, expected: Option<&'static Profile>, chosen: Option<&str>) -> io::Result<Opened> {
     if let Some(id) = chosen {
         displays.retain(|(one, _)| one == id);
@@ -255,7 +259,7 @@ mod tests {
 
     #[test]
     fn an_output_is_named_by_its_connector() {
-        for (id, name) in [("usb-c-3", "USB-C 3"), ("hdmi-1", "HDMI 1"), ("usb-c-3-2", "USB-C 3 2"), ("display-1", "Display 1"), ("displayport-2", "DisplayPort 2"), ("hdmix", "hdmix")] {
+        for (id, name) in [("usb-c-3", "USB-C 3"), ("hdmi-1", "HDMI 1"), ("usb-c-3-2", "USB-C 3 2"), ("display-1", "Display 1"), ("displayport-2", "DisplayPort 2"), ("hdmi-a-1", "HDMI-A-1"), ("dp-2", "DP-2"), ("i2c-5", "i2c-5"), ("hdmix", "hdmix")] {
             assert_eq!(named(id), name);
         }
     }

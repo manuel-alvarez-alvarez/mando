@@ -64,6 +64,7 @@ src/
     evidence/             capability string, value snapshot, maker's names
   ddc.rs                  DDC/CI framing, retries, capability request
   macos.rs linux.rs windows.rs   one backend per system
+  drm.rs                  the video connectors of Linux in sysfs, and the I2C bus of each
   computers.rs            the owner's computers: name, input, keyboard port
   outputs.rs              the video outputs, the chosen one, and which display a command goes to
   dashboard.rs            the settings the owner put on the Screen view
@@ -92,7 +93,7 @@ tools/
 
 ```
 cargo build --release              # the program: target/release/mando
-cargo test                         # 62 tests, no monitor needed
+cargo test                         # 71 tests, no monitor needed
 cargo audit                        # known flaws in the crates: none on 2026-12-24
 PATH=$HOME/.cargo/bin:$PATH cargo check --target x86_64-pc-windows-gnu
                                    # Windows compiles (rustup's cargo has the target)
