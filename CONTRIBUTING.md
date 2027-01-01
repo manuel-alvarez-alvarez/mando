@@ -58,6 +58,7 @@ reformat files you are not changing.
   | --- | --- |
   | `MANDO_COMPUTERS` | `computers.json`, the list of computers |
   | `MANDO_DASHBOARD` | `dashboard.json`, the quick settings |
+  | `MANDO_OUTPUT` | `output.json`, the chosen video output |
   | `MANDO_TLS` | the folder of the certificate authority (`serve --https`) |
 
 - Do not run `install.sh` or `install.ps1` to test them: they create a

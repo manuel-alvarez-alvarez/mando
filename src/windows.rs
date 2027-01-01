@@ -24,6 +24,7 @@ use windows_sys::Win32::Foundation::{HANDLE, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 
 use crate::monitors::{nothing, recognize, Found, ALL};
+use crate::outputs::{unusable, Opened, Output};
 use crate::profile::{Link, Profile};
 use crate::settings::{Code, Setting};
 
@@ -144,17 +145,25 @@ impl Link for Windows {
     }
 }
 
+/// This system does not list its outputs yet.
+pub fn outputs() -> io::Result<Vec<Output>> {
+    Ok(Vec::new())
+}
+
 /// The monitor, and its profile by the model it names. Where Windows cannot
 /// read the model, the first profile is taken, as before there were profiles:
 /// nothing of this file has run on a real machine.
-pub fn open(expected: Option<&'static Profile>) -> io::Result<(Box<dyn Link>, &'static Profile)> {
+pub fn open(expected: Option<&'static Profile>, chosen: Option<&str>) -> io::Result<Opened> {
+    if let Some(id) = chosen {
+        return Err(unusable(id, "cannot be used: mando does not list the outputs of Windows yet"));
+    }
     let mut monitor = Windows;
     if let Some(profile) = expected {
-        return Ok((Box::new(monitor), profile));
+        return Ok((Box::new(monitor), profile, None));
     }
     match recognize(&mut monitor, None) {
-        Found::Known(profile) => Ok((Box::new(monitor), profile)),
+        Found::Known(profile) => Ok((Box::new(monitor), profile, None)),
         Found::Unknown(model) => Err(nothing(&[model], "")),
-        Found::Silent => Ok((Box::new(monitor), ALL[0])),
+        Found::Silent => Ok((Box::new(monitor), ALL[0], None)),
     }
 }

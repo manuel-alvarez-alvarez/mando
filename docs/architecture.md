@@ -8,6 +8,7 @@ API. Both end in the same functions of `main.rs`.
 command line ─┐
               ├─ main.rs ── Profile (what this monitor is) ── Link (backend) ── DDC/CI ── monitor
 HTTP + page ──┘                │
+                               ├─ output.json (the chosen video output)
                                └─ computers.json (the owner's names; never sent to the monitor)
 ```
 
@@ -30,14 +31,43 @@ display for its model (a standard capability request) and looks the model
 up in every profile's `models`. An unknown model gets no further command,
 and the error names the model. Inside one run (the server), the profile
 found last is tried first with one read of its `probe` setting, which is
-faster than asking the model again. Consequence: with two displays on the
-same computer, the other display also receives that probe read.
+faster than asking the model again. On macOS that holds for a chosen
+output and for a single display; among several without a choice each is
+asked its model, since a display that answers the probe of another maker
+would pass for the monitor. On Linux the probe goes to every bus, so with
+two displays the other one also receives that read.
 
-**`main.rs`**: `open()` returns `(Box<dyn Link>, &'static Profile)`.
+**`main.rs`**: `open()` returns `(Box<dyn Link>, &'static Profile,
+Option<String>)`, the last being the `id` of the output in use. The profile
+found last is kept with the choice it was found under, and does not hold
+under another.
 `channel()` holds a lock so that one command at a time reaches the monitor:
 a mutex inside the process and a lock file (`mando.lock` in the
 configuration folder) between processes. Two programs talking at once get each other's
 replies. `profile()` must not be called while the channel is held.
+
+## Video outputs
+
+`outputs.rs`. An `Output` is an `id` (`usb-c-3`), a name, whether it is
+connected, and the model of its display. Each backend gives
+`outputs() -> io::Result<Vec<Output>>` and
+`open(expected, chosen)`. Only macOS lists its outputs; Linux and Windows
+give an empty list and refuse a choice. What the system gives is a list of
+displays with their channels; `listed` and `opened` in `outputs.rs` decide
+what is asked of which.
+
+- **The choice** is `{"output": id | null}` in `output.json` in the
+  configuration folder, or in the file named by `MANDO_OUTPUT`. It is read
+  for every command, so a choice made on the command line holds at once in
+  a server that runs. No file, or `null`, is Automatic: the first output
+  with a supported monitor.
+- **A chosen output that does not answer** is an error with its name. No
+  other display is asked anything.
+- **A file that makes no sense** is an error that names the file, not
+  Automatic: a command could reach another monitor than the chosen one. A
+  new choice replaces it.
+- **The list** asks each display its model, the standard capability
+  request, and nothing else.
 
 ## Settings
 
@@ -105,6 +135,8 @@ mando get <setting>
 mando set <setting> <value> [--yes]
 mando kvm <auto|usb-c|usb-up>
 mando switch <input|computer>
+mando outputs
+mando output <id|auto>
 mando computers
 mando computer add <name> <input> <port|none>
 mando computer remove <name>
@@ -123,7 +155,7 @@ has an `Origin`, that origin must be the server's own.
 | Route | What |
 | --- | --- |
 | `GET /` | the page |
-| `GET /api/state` | `{"monitor": id, "kvm": port, "sound": input \| null, "layout": {mode, main, second, size, place} \| null}`. Always read from the monitor |
+| `GET /api/state` | `{"monitor": id, "output": id \| null, "kvm": port, "sound": input \| null, "layout": {mode, main, second, size, place} \| null}`. Always read from the monitor |
 | `GET /api/events` | a stream of server-sent events. `data: {state}`: the state, when it changed, after any `POST`, and when a page comes; `data: {"error": ...}` while the monitor does not answer. `event: setting` with `data: {name, value, ..., by}`: a setting that a page changed, with the name that page sent in `X-Mando` |
 | `GET /api/profile` | `{id, name, screen: {inputs, modes, sizes, places} \| null, keyboard: {ports} \| null, sound: {sources} \| null}` |
 | `POST /api/layout` | any of `mode`, `main`, `second`, `size`, `place`, `keyboard` |
@@ -133,6 +165,8 @@ has an `Origin`, that origin must be the server's own.
 | `POST /api/settings/<name>` | `{"value": "60"}`, plus `"confirmed": true` for a setting with a warning |
 | `POST /api/kvm` | `{"mode": "usb-c"}` |
 | `POST /api/switch` | `{"input": "<input or computer name>"}` |
+| `GET /api/outputs` | `{"chosen": id \| null, "active": id \| null, "outputs": [{id, name, connected: true \| false \| null, model: text \| null, supported}]}`, also when no monitor answers. `chosen` is null for Automatic; `active` is the output in use, null when none answers. A chosen output that the system does not report is in the list with `connected: false` |
+| `POST /api/outputs` | `{"output": id \| null}`: keeps the choice and answers as the `GET`. An output that is not in the list is a 400, and the old choice stays |
 | `GET /api/computers` | `{computers: [{name, input, keyboard}], inputs, ports}` |
 | `POST /api/computers` | `{"computers": [...]}`: the whole list, checked, then kept |
 | `GET /api/dashboard` | `{"settings": [names]}`: the quick settings of the Screen view, in order |
@@ -219,7 +253,7 @@ ever, or put a link in its place. The protection rests on the mode of the
 file, 0600, which is forced also on one that was there: a lock of this
 kind needs no more than to open the file, for reading too. A folder that the program makes (for the lock, the authority, the
 computers or the dashboard) is 0700; one that was there keeps its mode.
-`computers.json` and `dashboard.json` are written through a sibling
+`computers.json`, `dashboard.json` and `output.json` are written through a sibling
 temporary file (mode 0600) and renamed into place under a lock of this
 process (following an existing symbolic link so the link is kept, which
 places the temporary file beside the link's target so the rename stays
@@ -325,14 +359,27 @@ step, no framework.
   in Settings show each other's value. The list is kept by the server
   (`dashboard.rs`, `dashboard.json` beside `computers.json`, or the file
   named by `MANDO_DASHBOARD`), so every device has the same board.
-- **Reading values**: rows that come into view are queued (`ask`) and
+- **Reading values**: rows that come into view are queued (`queue`) and
   read eight at a time through `/api/values`. Finding the monitor costs
   more than a read (about 0.4 s against 0.06 s on the Radxa), so one
   request a setting was mostly that cost, repeated. A row without an
   answer in the lot falls back to its own request, with its three tries
   and its "Ask again".
-- **Settings view**: fixed groups "Computers" and "Install as an app",
-  then one group per `group` of the table, with a search.
+- **Settings view**: fixed groups "Video output", "Computers" and
+  "Install as an app", and one group per `group` of the table, with a
+  search.
+- **Video output**: Automatic and each output of the server's computer,
+  with its model and whether it is connected; "In use" marks the active
+  one. An output with no supported monitor cannot be selected, and the
+  group is hidden when the list is empty. While the monitor does not
+  answer the other groups rest and this one does not, since the choice can
+  be what is wrong. A page whose state comes from another output than
+  before loads itself again, so every open page shows the new monitor,
+  also in the middle of a drag, a change or a question (`moved`). Any other
+  state that comes then is asked for again after it (`catchUp`), since the
+  server tells each state once. After the "yes" to a warning the page asks
+  for the state before it writes: the question was about the monitor it
+  was drawn for.
 - It asks `GET /api/profile` first and draws only what the monitor can do.
   A profile without `screen` gets the Settings view alone.
 - Labels and help texts are in the object `COPY`, keyed by setting name. A

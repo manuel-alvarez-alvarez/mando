@@ -6,13 +6,46 @@
 | Linux | `src/linux.rs`: `/dev/i2c-*`, address 0x37 | run on one board only, a Radxa Zero 3W over HDMI |
 | Windows | `src/windows.rs` | compiles; never run |
 
-The backend's `open(expected)` returns the link and the profile of the
-display it recognized (`monitors::recognize`).
+The backend's `open(expected, chosen)` returns the link and the profile of
+the display it recognized (`monitors::recognize`), and the `id` of its
+video output. `outputs()` lists the outputs: on macOS only, an empty list
+on Linux and Windows.
 
 ## macOS
 
 Works over USB-C (also through an external USB-C switch) on Apple silicon.
 An Intel Mac has no such service and is not handled.
+
+### The name of an output
+
+The service of a display (`DCPAVServiceProxy`) does not say its connector.
+The registry of IOKit does, in three steps, all reads of the registry:
+
+1. Above the service, `role` names its display controller: `DCPEXT0`.
+2. `AppleDisplayConnectionManager` has a `ConnectionMapping`, which gives
+   each `role` an `Address`: `0.2.0`. The second number is the end of the
+   display crossbar, the third the channel on it.
+3. Above one `IODPPortService`, `dp-switch-dfp-endpoint` is that end and
+   `dp-switch-parent` is the crossbar (its `AAPL,phandle`). `port-type`
+   (2 is USB-C, 6 is HDMI) and `port-number` beside them name the
+   connector: `usb-c-3`, "USB-C 3".
+
+*Run* on one Mac only (MacBook Pro with M4 Max, macOS 27.3) with one
+display, on USB-C: the port named is the one whose `DisplayHints` name the
+monitor. What the numbers of `Address` mean is *inferred* from that one
+case. The HDMI port was seen in the registry with nothing in it.
+
+- The `id` is the connector's and not the monitor's: it stays after a
+  restart, and a monitor moved to another port has another `id`.
+- A later channel of a connector, as with a dock, adds its number:
+  `usb-c-3-2`. *Inferred*, never run.
+- Where a Mac does not say the connector, the display is named by a
+  number, that of its controller: `display-1`. Whether that number stays
+  the same after a restart is not known.
+- The service is taken for a sign that the display is connected
+  (*inferred*): the list has no output without one.
+
+### Low ports
 
 A port under 1024 can be bound without an administrator only when the
 server listens on every address; `127.0.0.1:443` is refused. The program

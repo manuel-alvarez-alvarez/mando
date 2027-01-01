@@ -227,5 +227,5 @@ separately.
   `PLACES`.
 - The Windows backend sends private settings through the local service of
   the Philips program. Another maker has no such path there.
-- With two displays on one computer, the server's quick probe read also
-  reaches the other display.
+- On Linux, with two displays on one computer, the server's quick probe
+  read also reaches the other display.

@@ -65,6 +65,7 @@ src/
   ddc.rs                  DDC/CI framing, retries, capability request
   macos.rs linux.rs windows.rs   one backend per system
   computers.rs            the owner's computers: name, input, keyboard port
+  outputs.rs              the video outputs, the chosen one, and which display a command goes to
   dashboard.rs            the settings the owner put on the Screen view
   tls.rs                  HTTPS with a certificate authority of this computer
   front.rs                front of the server on macOS and Linux: bounds callers, times and request sizes, answers TLS, redirects HTTP to HTTPS
@@ -91,7 +92,7 @@ tools/
 
 ```
 cargo build --release              # the program: target/release/mando
-cargo test                         # 52 tests, no monitor needed
+cargo test                         # 62 tests, no monitor needed
 cargo audit                        # known flaws in the crates: none on 2026-12-24
 PATH=$HOME/.cargo/bin:$PATH cargo check --target x86_64-pc-windows-gnu
                                    # Windows compiles (rustup's cargo has the target)
@@ -108,9 +109,11 @@ There is no cross-check for Linux from the Mac any more: HTTPS pulled in
 ## Testing without touching the screen
 
 - **Unit tests** use a made-up monitor (a `Link` that records writes). Add
-  one for any new write sequence.
+  one for any new write sequence. In the tests the whole program has the
+  displays of `outputs::fake` in place of the system's: set them with a
+  `Desk`, and ask over HTTP.
 - **Reads on the real monitor** are safe: `status`, `monitor`, `list`,
-  `get`.
+  `get`, `outputs`.
 - **The page** is tested in headless Chrome against either a real test
   server (reads only) or a small stand-in server that fakes the API, so
   drags and clicks send requests without reaching a monitor. After every
@@ -125,9 +128,9 @@ There is no cross-check for Linux from the Mac any more: HTTPS pulled in
   that specific test.
 - Stop only processes you started, by PID. If a test wrote into the real
   configuration folder (for example `serve --https` creates
-  `authority.crt` there), set `MANDO_TLS`, `MANDO_COMPUTERS` and `MANDO_DASHBOARD` to a scratch
-  path instead, and clean up what you made. Every command that talks to
-  the monitor also makes the empty file `mando.lock` there; for a test
+  `authority.crt` there), set `MANDO_TLS`, `MANDO_COMPUTERS`, `MANDO_DASHBOARD`
+  and `MANDO_OUTPUT` to a scratch path instead, and clean up what you
+  made. Every command that talks to the monitor also makes the empty file `mando.lock` there; for a test
   that must leave the folder alone, give it a scratch `HOME`.
 
 ## Conventions

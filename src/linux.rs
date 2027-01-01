@@ -8,7 +8,8 @@ use std::os::fd::AsRawFd;
 
 use crate::ddc::{Bus, Ddc};
 use crate::monitors::{nothing, recognize, Found};
-use crate::profile::{Link, Profile};
+use crate::outputs::{unusable, Opened, Output};
+use crate::profile::Profile;
 
 /// `I2C_SLAVE` of `linux/i2c-dev.h`: the address of the next reads and writes.
 const I2C_SLAVE: libc::c_ulong = 0x0703;
@@ -30,11 +31,19 @@ impl Bus for I2c {
     }
 }
 
+/// This system does not list its outputs yet.
+pub fn outputs() -> io::Result<Vec<Output>> {
+    Ok(Vec::new())
+}
+
 /// The first I2C bus with a display that has a profile: the expected one
 /// where it is still there. A bus with nothing at 0x37 refuses the write at
 /// once, so those are left for last: the tries of a read on each of them took
 /// 3 seconds (run).
-pub fn open(expected: Option<&'static Profile>) -> io::Result<(Box<dyn Link>, &'static Profile)> {
+pub fn open(expected: Option<&'static Profile>, chosen: Option<&str>) -> io::Result<Opened> {
+    if let Some(id) = chosen {
+        return Err(unusable(id, "cannot be used: mando does not list the outputs of Linux yet"));
+    }
     let mut names: Vec<_> = std::fs::read_dir("/dev")?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
@@ -65,7 +74,7 @@ pub fn open(expected: Option<&'static Profile>) -> io::Result<(Box<dyn Link>, &'
             continue;
         }
         match recognize(&mut monitor, expected) {
-            Found::Known(profile) => return Ok((Box::new(monitor), profile)),
+            Found::Known(profile) => return Ok((Box::new(monitor), profile, None)),
             Found::Unknown(model) => unknown.push(model),
             Found::Silent => {}
         }
@@ -73,7 +82,7 @@ pub fn open(expected: Option<&'static Profile>) -> io::Result<(Box<dyn Link>, &'
     // A monitor that was busy for that one write.
     for mut monitor in silent {
         if let Found::Known(profile) = recognize(&mut monitor, expected) {
-            return Ok((Box::new(monitor), profile));
+            return Ok((Box::new(monitor), profile, None));
         }
     }
     if denied && unknown.is_empty() {
