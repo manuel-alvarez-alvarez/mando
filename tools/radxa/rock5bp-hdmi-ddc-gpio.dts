@@ -1,0 +1,37 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Rock 5B+, HDMI0. The HDMI controller's I2C master refuses the DDC/CI
+ * address 0x37, and no I2C controller reaches both of its DDC pins
+ * (GPIO4_B7 SCL, GPIO4_C0 SDA). So the two pins are driven in software.
+ * HDMI can then no longer read the EDID: give it from a file with
+ * drm.edid_firmware. The steps are in docs/platforms.md.
+ * Run on a ROCK 5B+ (Armbian, kernel 7.3.11) on 2027-01-01.
+ */
+/ {
+	compatible = "rockchip,rk3588";
+
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+			i2c-hdmi0-ddc {
+				compatible = "i2c-gpio";
+				/* 6: open drain */
+				sda-gpios = <&gpio4 16 6>;
+				scl-gpios = <&gpio4 15 6>;
+				i2c-gpio,delay-us = <5>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+			};
+		};
+	};
+
+	/* As before, without the SCL and SDA pins. */
+	fragment@1 {
+		target = <&hdmi0>;
+		__overlay__ {
+			pinctrl-0 = <&hdmim0_tx0_cec &hdmim0_tx0_hpd &hdmi0_tx_on_h>;
+		};
+	};
+};

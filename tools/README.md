@@ -43,5 +43,7 @@ itself. They need `pip install dnfile dncil`.
 
 - `hdmi-ddc-i2c5.dts`: the device-tree overlay that makes DDC/CI work on
   the HDMI port of a Radxa Zero 3W. See `docs/platforms.md`.
+- `rock5bp-hdmi-ddc-gpio.dts`: the same for the HDMI0 port of a Radxa
+  ROCK 5B+. It needs more steps than the overlay: see `docs/platforms.md`.
 - `armbian-headless.sh /dev/diskN`: prepares a fresh Armbian SD card for a
   first boot without a screen, from a Mac. It asks for passwords itself.

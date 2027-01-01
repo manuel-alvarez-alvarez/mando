@@ -51,23 +51,26 @@ replies. `profile()` must not be called while the channel is held.
 `outputs.rs`. An `Output` is an `id` (`usb-c-3`), a name, whether it is
 connected, and the model of its display. Each backend gives
 `outputs() -> io::Result<Vec<Output>>` and
-`open(expected, chosen)`. macOS and Windows list their outputs (Windows
-never run); Linux gives an empty list and refuses a choice. What the system gives is a list of
+`open(expected, chosen)`. macOS, Linux and Windows list their outputs (that of
+Windows was never run). macOS and Windows give a list of
 displays with their channels; `listed` and `opened` in `outputs.rs` decide
-what is asked of which.
+what is asked of which. Linux lists connectors: `drm.rs` reads them from
+sysfs and says which bus leads to each (`platforms.md`).
 
 - **The choice** is `{"output": id | null}` in `output.json` in the
   configuration folder, or in the file named by `MANDO_OUTPUT`. It is read
   for every command, so a choice made on the command line holds at once in
   a server that runs. No file, or `null`, is Automatic: the first output
-  with a supported monitor.
+  with a supported monitor. On Linux it is the first bus, in the order of
+  the names in `/dev`, and the list has that order.
 - **A chosen output that does not answer** is an error with its name. No
   other display is asked anything.
 - **A file that makes no sense** is an error that names the file, not
   Automatic: a command could reach another monitor than the chosen one. A
   new choice replaces it.
 - **The list** asks each display its model, the standard capability
-  request, and nothing else.
+  request, and nothing else. On Linux that is each bus of a connector that
+  has no known empty socket, and each bus with no connector.
 
 ## Settings
 

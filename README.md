@@ -16,7 +16,7 @@ small program with a command line and a web page.
 | Philips Evnia 49M2C8900 | Full, Split, Corner (3 sizes, 4 corners) | USB-C or USB upstream | follows the computer | all 78 |
 
 The monitor is recognized by the model it reports, so nothing has to be
-chosen by hand. On a Mac with several displays you can choose the output. A monitor that is not in the table is not touched: `mando` sends
+chosen by hand. On a Mac or a Linux computer with several displays you can choose the output. A monitor that is not in the table is not touched: `mando` sends
 a monitor only commands known to be its own. Another model is one folder
 of code and one line: see [`docs/adding-a-monitor.md`](docs/adding-a-monitor.md),
 and [`docs/philips-49m2c8900.md`](docs/philips-49m2c8900.md) for all that
@@ -68,7 +68,7 @@ there; it does the same.
   tiles. Choose "Add settings", then drag a setting to its place; drag a
   tile to move it, or back down to take it off. Every device shows the
   same ones.
-- **Settings**: on a Mac, the video output that leads to the monitor
+- **Settings**: the video output that leads to the monitor
   (Automatic, or one you choose), your computers (a name, the input of its picture, the USB
   port of its keyboard), every setting of the monitor with a search, and
   how to install the page as an app with its own icon.
@@ -163,13 +163,13 @@ the control channel (DDC/CI) is inside the video cable.
 | Linux, 64-bit ARM and PC | yes | yes |
 | Windows, 64-bit PC | experimental | yes |
 
-On a Mac with more than one display, `mando` uses the first supported
+On a computer with more than one display, `mando` uses the first supported
 monitor. To choose another, open Settings, "Video output", or run
 `mando outputs` and `mando output <id>`. The choice stays after a restart.
 If the chosen monitor does not answer, no other one is used in its place:
-`mando output auto` returns to Automatic. Windows has the same list, never
-run on a real machine; `docs/platforms.md` tells its limits. Linux has no
-such list yet.
+`mando output auto` returns to Automatic. The list of Linux ran on one
+board, the list of Windows never on a real machine; `docs/platforms.md`
+tells their limits.
 
 Details for each system, and what is known to work, are in
 [`docs/platforms.md`](docs/platforms.md) and [`docs/status.md`](docs/status.md).
@@ -196,7 +196,8 @@ settings, because the board keeps them.
 
 Any small Linux board with a video output should do. What it takes to
 prepare one (the Radxa needed one small change to reach the control
-channel over its HDMI port) is in [`docs/platforms.md`](docs/platforms.md).
+channel over its HDMI port, a ROCK 5B+ a few more) is in
+[`docs/platforms.md`](docs/platforms.md).
 
 ## More
 
