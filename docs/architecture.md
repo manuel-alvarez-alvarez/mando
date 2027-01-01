@@ -274,6 +274,18 @@ page has the same address on every network, whatever the computer is
 called, and no name service has to be installed. It shares UDP port 5353
 with the system's own answerer (`socket2`, `SO_REUSEPORT`).
 
+The addresses are followed while the server runs (`addresses.rs`): the
+list of the system is read every 5 seconds (`ip`, or `ifconfig` where
+there is none), and the answerer joins the networks of that list and
+answers with it. So the network may come up after the program, and an
+address may change, with no restart. A start with no network is no error:
+the server says that it is waiting for an address, and says with which
+addresses the name is answered when there are some and after each change.
+A list that could not be read leaves the last one in use. What fails (the
+port, a network that takes no multicast, the certificate below) is tried
+again at the next look. `Follower` takes its list from a function, so a
+test gives it addresses without a network.
+
 It is deliberately minimal: it answers that one name (an A record, and an
 NSEC record saying there is no IPv6 address), and does not probe, announce
 or defend the name. Two computers that both serve beyond themselves on one
@@ -322,11 +334,15 @@ with `https://` and the HTTPS port, but only under a name the `Door` knows
 and only for the port it came to (no open redirect). The computer keeps a
 certificate authority of its own (`authority.crt`, `authority.key` with
 mode 0600, forced at each start also on a key that was there) in the configuration folder, or in the folder named by
-`MANDO_TLS`. At each start it signs a certificate (800 days; Apple refuses
-more than 825) for `localhost`, the computer's name with and without
+`MANDO_TLS`. At each start, and each time the addresses change, it signs a
+certificate (800 days; Apple refuses more than 825) for `localhost`, the computer's name with and without
 `.local`, and every IPv4 address the system lists. A device trusts the
 authority once; the page explains how under Settings, "Install as an app".
-An address that changes needs a restart.
+The new certificate has the same authority, so a device that trusts it
+does nothing. New connections get it and open ones stay. The authority is
+read once, at the start: a file lost while the server runs does not make
+another. With no address at all the last certificate stays. With `--bind
+host` there are no addresses in it and nothing is followed.
 
 Built with `rustls` and `rcgen`. Both compile C code (`ring`), so they are
 target-gated out of the Windows build. The TLS is not the one of

@@ -295,8 +295,9 @@ service_start() {
         mkdir -p "$(dirname "$UNIT")"
         {
             printf '%s\n' '[Unit]'
-            printf '%s\n' 'Description=mando: the page that controls the monitor'
-            printf '%s\n' 'After=network-online.target' ''
+            # Nothing here waits for the network: a service of the user cannot,
+            # and the program follows the addresses by itself.
+            printf '%s\n' 'Description=mando: the page that controls the monitor' ''
             printf '%s\n' '[Service]'
             printf 'ExecStart="%s" %s\n' "$(systemd_escaped "$PROGRAM")" "$(arguments | tr '\n' ' ' | sed 's/ $//')"
             printf '%s\n' 'Restart=on-failure' 'RestartSec=5' ''

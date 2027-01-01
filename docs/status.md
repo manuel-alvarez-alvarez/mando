@@ -200,6 +200,48 @@ The answerer now asks less of those packets (`docs/architecture.md`,
 Radxa, a phone, and whether the name fails less often with it. Not
 tried: the board on 2.4 GHz or in another place.
 
+## The name and the certificate after a boot, 2027-01-01
+
+After a boot of the ROCK 5B+ (`--bind lan --https`) the
+page answered by its address, `mando.local` got no answer and the
+certificate did not have the address. The cause, *run* (the log of that
+boot, read on the board), in seconds from its start:
+
+| Second | What |
+| --- | --- |
+| 12.23 | `network-online.target` is reached |
+| 12.72 | `mando` starts, finds no address, and says "mando.local is not answered: no network takes multicast" |
+| 14.70 | the cable gets 192.168.1.142 from the router |
+
+The program read its addresses once, at the start. The unit said
+`After=network-online.target`. A service of the user cannot wait for a
+target of the system (*inferred* from how systemd keeps the two apart),
+and here that target came before the address, so waiting for it would not
+have helped. `install.sh` no longer writes that line. The program follows
+the addresses instead (`architecture.md`, "The name").
+
+*Run* on the ROCK 5B+ with a temporary server in a network made for the
+test (`unshare`, with a second made-up computer that asks by multicast),
+in one process from start to end: no network, then an address, another
+address on the same card, an address on another card, and that card
+removed and made again. After each, within 6 seconds, the name was
+answered with the present address and the certificate had it; the files of
+the authority stayed the same. The build installed there, in the same
+test, answered none.
+
+*Run* on the Mac with a temporary server on its real network and a
+stand-in `ip` that gave first no address and then the real one: `dig
+@224.0.0.251 -p 5353 mando.local` got no answer and then the address, and
+`openssl s_client` accepted the certificate for it under the authority.
+
+*Run* on the ROCK 5B+: `install.sh --from-source` in the sandbox, with
+a stand-in `systemctl` and `loginctl`.
+
+Not run: a boot of the ROCK 5B+ with the new build as its service, a real
+new lease or a real change from Wi-Fi to cable, the real network of the
+Mac going down and up, and a phone. A device that kept the old address
+may use it for up to 75 minutes (`KEPT`), as before.
+
 ## Written and not verified on the real monitor
 
 - The fix for "keyboard moved, picture stayed" (skip a KVM write that

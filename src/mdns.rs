@@ -2,10 +2,12 @@
 //! called: a small answerer of multicast DNS. It answers questions for that
 //! one name with the address of this computer that faces the asker, and
 //! nothing else: it does not probe, announce or defend the name. Two
-//! computers that both serve the page both answer.
+//! computers that both serve the page both answer. The addresses come from
+//! `addresses.rs`, which follows them while the program runs.
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::{Arc, Mutex};
 
 use socket2::{Domain, Protocol, Socket, Type};
 
@@ -13,7 +15,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 pub const NAME: &str = "mando";
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
-const PORT: u16 = 5353;
+pub const PORT: u16 = 5353;
 const A: u16 = 1;
 #[cfg(test)]
 const AAAA: u16 = 28;
@@ -128,58 +130,92 @@ fn facing(asker: Ipv4Addr, own: &[Ipv4Addr]) -> Option<Ipv4Addr> {
     }
 }
 
-/// Starts to answer for the name on the networks of these addresses, in a
-/// thread of its own. The system's own answerer shares the port.
-pub fn answer_for(own: Vec<Ipv4Addr>) -> io::Result<()> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_reuse_address(true)?;
-    #[cfg(unix)]
-    socket.set_reuse_port(true)?;
-    socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, PORT).into())?;
-    let joined = own.iter().filter(|address| socket.join_multicast_v4(&GROUP, address).is_ok()).count();
-    if joined == 0 {
-        return Err(io::Error::other("no network takes multicast"));
+/// What answers for the name, from its making until the program ends. It
+/// answers nothing until `follow` gives it an address.
+pub struct Answerer {
+    socket: Arc<Socket>,
+    own: Arc<Mutex<Vec<Ipv4Addr>>>,
+}
+
+impl Answerer {
+    /// Listens on this port (`PORT`, but in a test) in a thread of its own.
+    /// The system's own answerer shares the port.
+    pub fn on(port: u16) -> io::Result<Self> {
+        let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        socket.set_reuse_address(true)?;
+        #[cfg(unix)]
+        socket.set_reuse_port(true)?;
+        socket.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
+        let hears: UdpSocket = socket.try_clone()?.into();
+        let (socket, own) = (Arc::new(socket), Arc::new(Mutex::new(Vec::new())));
+        let (sends, known) = (socket.clone(), own.clone());
+        std::thread::spawn(move || hear(&hears, &sends, &known));
+        Ok(Self { socket, own })
     }
-    let hears: UdpSocket = socket.try_clone()?.into();
-    std::thread::spawn(move || {
-        let mut packet = [0u8; 1500];
-        loop {
-            let Ok((length, SocketAddr::V4(from))) = hears.recv_from(&mut packet) else {
-                continue;
-            };
-            let question = &packet[..length];
-            let Some((kinds, to_asker, end)) = asked(question).filter(|(kinds, _, _)| !kinds.is_empty()) else {
-                continue;
-            };
-            let Some(address) = facing(*from.ip(), &own) else {
-                continue;
-            };
-            let direct = from.port() != PORT;
-            // An answer to the asker alone goes to the address the question
-            // names as its own, which anyone can write: only to one of a
-            // local network, so that this program sends nothing to a
-            // stranger for another.
-            let local = from.ip().is_private() || from.ip().is_link_local() || from.ip().is_loopback();
-            if direct && !local {
-                continue;
-            }
-            let reply = answer(question, &kinds, end, address, direct);
-            if direct {
-                let _ = hears.send_to(&reply, from);
-                continue;
-            }
-            // To the asker alone when it takes that: a Wi-Fi sends such a
-            // packet again until it arrives, and a packet to everyone once.
-            // To everyone as well, as before, for the others that keep it.
-            if to_asker && local {
-                let _ = hears.send_to(&reply, from);
-            }
-            if socket.set_multicast_if_v4(&address).is_ok() {
-                let _ = hears.send_to(&reply, (GROUP, PORT));
+
+    /// Answers with these addresses from now on, and hears the questions of
+    /// their networks. To be called again and again, also with the same
+    /// addresses: a network card that went and came back has to be joined
+    /// anew, and one that refused may take it later. An error when no
+    /// network takes multicast.
+    pub fn follow(&self, now: &[Ipv4Addr]) -> io::Result<()> {
+        let before = std::mem::replace(&mut *self.own.lock().unwrap_or_else(|poisoned| poisoned.into_inner()), now.to_vec());
+        if before != now {
+            // All of them, not only those that are gone: a card with two
+            // addresses is joined under one of them, and would be lost with it.
+            for address in &before {
+                let _ = self.socket.leave_multicast_v4(&GROUP, address);
             }
         }
-    });
-    Ok(())
+        // A card that is joined already says that the address is in use.
+        let heard = |joined: io::Result<()>| joined.map_or_else(|error| error.kind() == io::ErrorKind::AddrInUse, |()| true);
+        match now.iter().filter(|address| heard(self.socket.join_multicast_v4(&GROUP, address))).count() {
+            0 => Err(io::Error::other("no network takes multicast")),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Answers the questions that come to `hears`, with the addresses known
+/// when each comes.
+fn hear(hears: &UdpSocket, socket: &Socket, known: &Mutex<Vec<Ipv4Addr>>) {
+    let mut packet = [0u8; 1500];
+    loop {
+        let Ok((length, SocketAddr::V4(from))) = hears.recv_from(&mut packet) else {
+            continue;
+        };
+        let question = &packet[..length];
+        let Some((kinds, to_asker, end)) = asked(question).filter(|(kinds, _, _)| !kinds.is_empty()) else {
+            continue;
+        };
+        let own = known.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let Some(address) = facing(*from.ip(), &own) else {
+            continue;
+        };
+        let direct = from.port() != PORT;
+        // An answer to the asker alone goes to the address the question
+        // names as its own, which anyone can write: only to one of a
+        // local network, so that this program sends nothing to a
+        // stranger for another.
+        let local = from.ip().is_private() || from.ip().is_link_local() || from.ip().is_loopback();
+        if direct && !local {
+            continue;
+        }
+        let reply = answer(question, &kinds, end, address, direct);
+        if direct {
+            let _ = hears.send_to(&reply, from);
+            continue;
+        }
+        // To the asker alone when it takes that: a Wi-Fi sends such a
+        // packet again until it arrives, and a packet to everyone once.
+        // To everyone as well, as before, for the others that keep it.
+        if to_asker && local {
+            let _ = hears.send_to(&reply, from);
+        }
+        if socket.set_multicast_if_v4(&address).is_ok() {
+            let _ = hears.send_to(&reply, (GROUP, PORT));
+        }
+    }
 }
 
 #[cfg(test)]
