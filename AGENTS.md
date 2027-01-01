@@ -69,6 +69,7 @@ src/
   computers.rs            the owner's computers: name, input, keyboard port
   outputs.rs              the video outputs, the chosen one, and which display a command goes to
   dashboard.rs            the settings the owner put on the Screen view
+  addresses.rs            the addresses of this computer, followed while the server runs: the name and the certificate go with them
   tls.rs                  HTTPS with a certificate authority of this computer
   front.rs                front of the server on macOS and Linux: bounds callers, times and request sizes, answers TLS, redirects HTTP to HTTPS
   mdns.rs                 answers the name mando.local on the network
@@ -94,7 +95,7 @@ tools/
 
 ```
 cargo build --release              # the program: target/release/mando
-cargo test                         # 76 tests, no monitor needed
+cargo test                         # 79 tests, no monitor needed
 cargo audit                        # known flaws in the crates: none on 2026-12-24
 PATH=$HOME/.cargo/bin:$PATH cargo check --target x86_64-pc-windows-gnu
                                    # Windows compiles (rustup's cargo has the target)

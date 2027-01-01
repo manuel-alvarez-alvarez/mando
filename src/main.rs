@@ -19,6 +19,8 @@ mod computers;
 mod dashboard;
 mod outputs;
 #[cfg(not(windows))]
+mod addresses;
+#[cfg(not(windows))]
 mod front;
 #[cfg(not(windows))]
 mod mdns;
@@ -878,32 +880,18 @@ fn options(said: &[&str]) -> io::Result<Options> {
     Ok(options)
 }
 
-/// The IPv4 addresses of this computer, as its system lists them: each can
-/// be the one a device of the network writes.
+/// The names of the page in its certificate. Beyond this computer that is
+/// also each of its addresses: any can be the one a device of the network writes.
 #[cfg(not(windows))]
-fn addresses() -> Vec<String> {
-    let listed = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).output().ok().filter(|said| said.status.success());
-    let Some(said) = listed("ip", &["-4", "-o", "addr"]).or_else(|| listed("ifconfig", &[])) else {
-        return Vec::new();
-    };
-    let text = String::from_utf8_lossy(&said.stdout).to_string();
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let after = words.windows(2).filter(|pair| pair[0] == "inet").map(|pair| pair[1].split('/').next().unwrap_or_default());
-    after.filter_map(|word| word.parse::<std::net::Ipv4Addr>().ok()).filter(|address| !address.is_loopback()).map(|address| address.to_string()).collect()
-}
-
-/// The certificate of the page over HTTPS, and the authority's to give to a device.
-#[cfg(not(windows))]
-fn secure(door: &Door) -> io::Result<tls::Identity> {
-    let computer = door.name.as_deref().unwrap_or("this computer");
+fn site_names(door: &Door, own: &[std::net::Ipv4Addr]) -> Vec<String> {
     let mut names: Vec<String> = ["localhost", "127.0.0.1", "::1"].map(String::from).into();
     if door.bind != Bind::Host {
         names.extend(door.name.iter().map(String::as_str).chain([NAME]).flat_map(|name| [name.to_string(), format!("{name}.local")]));
-        names.extend(addresses());
+        names.extend(own.iter().map(|address| address.to_string()));
         names.sort();
         names.dedup();
     }
-    tls::identity(computer, names)
+    names
 }
 
 /// The address to listen on. macOS gives a port under 1024 only to a
@@ -938,10 +926,15 @@ fn serve(options: Options) -> io::Result<()> {
         true => return Err(io::Error::other("--https is not on Windows yet")),
         false => (tiny_http::Server::http((listens_on(bind, http), http)).map_err(|error| bound(http, error))?, None::<String>),
     };
+    // The certificate has the addresses of this moment, perhaps none yet;
+    // `addresses::Follower` has it signed again when they change.
     #[cfg(not(windows))]
-    let (server, authority) = match with_https {
+    let own = if bind == Bind::Host { Vec::new() } else { addresses::listed().unwrap_or_default() };
+    #[cfg(not(windows))]
+    let (server, authority, signer) = match with_https {
         true => {
-            let tls::Identity { server: certificate, authority } = secure(&door)?;
+            let computer = door.name.as_deref().unwrap_or("this computer");
+            let tls::Identity { server: certificate, authority, signer } = tls::identity(computer, site_names(&door, &own))?;
             // The server itself listens on this computer alone, in the
             // clear; `front` has the two ports: on the one of HTTPS it
             // answers TLS and passes its content on, and on both it sends
@@ -950,7 +943,7 @@ fn serve(options: Options) -> io::Result<()> {
             let inner = server.server_addr().to_ip().map(|inner| inner.port()).ok_or_else(|| io::Error::other("the server has no port"))?;
             front::open((listens_on(bind, https), https), front::Mode::Tls(inner, certificate), door.clone()).map_err(|error| bound(https, Box::new(error)))?;
             front::open((listens_on(bind, http), http), front::Mode::Redirect, door.clone()).map_err(|error| bound(http, Box::new(error)))?;
-            (server, Some(authority))
+            (server, Some(authority), Some(signer))
         }
         false => {
             // Plain HTTP goes through `front` too, so it shares the same
@@ -958,7 +951,7 @@ fn serve(options: Options) -> io::Result<()> {
             let server = tiny_http::Server::http(("127.0.0.1", 0)).map_err(|error| bound(http, error))?;
             let inner = server.server_addr().to_ip().map(|inner| inner.port()).ok_or_else(|| io::Error::other("the server has no port"))?;
             front::open((listens_on(bind, http), http), front::Mode::Plain(inner), door.clone()).map_err(|error| bound(http, Box::new(error)))?;
-            (server, None)
+            (server, None, None)
         }
     };
     let scheme = if with_https { "https" } else { "http" };
@@ -970,15 +963,17 @@ fn serve(options: Options) -> io::Result<()> {
     }
     if bind != Bind::Host {
         let who = if bind == Bind::Lan { "anyone on the local network can use it" } else { "anyone who reaches this computer can use it" };
-        // The name of the page on the network, answered by this program itself.
-        #[cfg(not(windows))]
-        let named = mdns::answer_for(addresses().iter().filter_map(|address| address.parse().ok()).collect());
         #[cfg(windows)]
-        let named: io::Result<()> = Err(io::Error::other("not on Windows yet"));
-        match (named, door.name.as_deref()) {
-            (Ok(()), _) => println!("and at {scheme}://{NAME}.local{at}/ or its address: {who}"),
-            (Err(error), Some(name)) => println!("and at {scheme}://{name}.local{at}/ or its address: {who} ({NAME}.local is not answered: {error})"),
-            (Err(error), None) => println!("and at its address: {who} ({NAME}.local is not answered: {error})"),
+        match door.name.as_deref() {
+            Some(name) => println!("and at {scheme}://{name}.local{at}/ or its address: {who} ({NAME}.local is not answered: not on Windows yet)"),
+            None => println!("and at its address: {who} ({NAME}.local is not answered: not on Windows yet)"),
+        }
+        // The name of the page on the network is answered by this program
+        // itself. The follower says whether it is, now and after each change.
+        #[cfg(not(windows))]
+        {
+            println!("and at {scheme}://{NAME}.local{at}/ or its address: {who}");
+            addresses::Follower::new(addresses::listed, mdns::PORT, door.clone(), signer.map(|signer| (signer, own))).start();
         }
     }
     #[cfg(not(windows))]
