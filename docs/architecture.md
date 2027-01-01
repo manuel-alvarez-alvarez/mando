@@ -359,7 +359,7 @@ step, no framework.
   in Settings show each other's value. The list is kept by the server
   (`dashboard.rs`, `dashboard.json` beside `computers.json`, or the file
   named by `MANDO_DASHBOARD`), so every device has the same board.
-- **Reading values**: rows that come into view are queued (`ask`) and
+- **Reading values**: rows that come into view are queued (`queue`) and
   read eight at a time through `/api/values`. Finding the monitor costs
   more than a read (about 0.4 s against 0.06 s on the Radxa), so one
   request a setting was mostly that cost, repeated. A row without an

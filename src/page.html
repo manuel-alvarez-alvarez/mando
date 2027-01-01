@@ -1156,7 +1156,7 @@
   // Few enough that the first ones show soon, and that a change made meanwhile does not wait long.
   const AT_ONCE = 8;
   let wanted = [];   // rows that wait to be read
-  function ask(row) {
+  function queue(row) {
     row.asked = true;
     wanted.push(row);
     if (wanted.length === 1) reading = reading.then(readWanted);
@@ -1179,7 +1179,7 @@
   // The values of the tiles in view, with the rows of the Settings view.
   function readTiles() {
     if (!here || view !== 'screen') return;
-    for (const row of tiles.values()) if (!row.asked && row.show) ask(row);
+    for (const row of tiles.values()) if (!row.asked && row.show) queue(row);
   }
 
   async function keepBoard(next) {
@@ -1361,7 +1361,7 @@
         const row = rows.get(el.dataset.name);
         const on = query ? query.split(/\s+/).every((word) => el.dataset.words.includes(word)) : section.dataset.group === current;
         el.hidden = !on; some ||= on;
-        if (on && here && !row.asked && row.show) ask(row);
+        if (on && here && !row.asked && row.show) queue(row);
       }
       section.hidden = !some; any ||= some;
     }
