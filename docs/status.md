@@ -59,13 +59,19 @@ made-up monitors. No Win32 call of it ran. What it does is in
 
 ## The video outputs of Linux, 2027-01-01
 
-Not run on a real Linux computer, and not on the Radxa. Run on the Mac with
-a made-up `/sys/class/drm` folder and made-up buses, in unit tests: the
-list, the choice of a connector and the name of the output in use. The Linux
-target, with its tests, was type-checked from the Mac (with a stand-in for
-the C compiler, so nothing was linked). The opening of `/dev/i2c-*` has no
-test. How a connector leads to its bus is *read* from the kernel source
-(`platforms.md`).
+Run on the Mac with a made-up `/sys/class/drm` folder and made-up buses, in
+unit tests: the list, the choice of a connector and the name of the output
+in use. The opening of `/dev/i2c-*` has no test. How a connector leads to
+its bus is *read* from the kernel source (`platforms.md`).
+
+Run on the owner's ROCK 5B+ (kernel 7.3.11) with the overlay of
+`platforms.md`, reads only: `mando outputs` (`HDMI-A-1` connected with no
+model, `HDMI-A-2` not connected, the monitor on `i2c-9`), `mando monitor`
+and `mando status` with no chosen output. The owner reported that it works,
+with no list of what was tried.
+
+Not run on a real Linux computer: choosing an output, and a connector that
+leads to the bus of its monitor. The Zero 3W was not run with the list.
 
 ## The security review of 2026-12-24
 
@@ -242,7 +248,7 @@ tried: the board on 2.4 GHz or in another place.
   `install.sh`: the service was then seen running (for the local network, HTTPS on
   port 443, an earlier build), and later removed again; the owner gave no report in
   words.
-- Linux on anything but the Radxa Zero 3W.
+- Linux on anything but the Radxa Zero 3W and the ROCK 5B+.
 - A second supported monitor: the profile interfaces have one
   implementation.
 

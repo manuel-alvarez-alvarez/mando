@@ -167,8 +167,9 @@ On a computer with more than one display, `mando` uses the first supported
 monitor. To choose another, open Settings, "Video output", or run
 `mando outputs` and `mando output <id>`. The choice stays after a restart.
 If the chosen monitor does not answer, no other one is used in its place:
-`mando output auto` returns to Automatic. The lists of Linux and Windows
-were never run on a real machine; `docs/platforms.md` tells their limits.
+`mando output auto` returns to Automatic. The list of Linux ran on one
+board, the list of Windows never on a real machine; `docs/platforms.md`
+tells their limits.
 
 Details for each system, and what is known to work, are in
 [`docs/platforms.md`](docs/platforms.md) and [`docs/status.md`](docs/status.md).
@@ -195,7 +196,8 @@ settings, because the board keeps them.
 
 Any small Linux board with a video output should do. What it takes to
 prepare one (the Radxa needed one small change to reach the control
-channel over its HDMI port) is in [`docs/platforms.md`](docs/platforms.md).
+channel over its HDMI port, a ROCK 5B+ a few more) is in
+[`docs/platforms.md`](docs/platforms.md).
 
 ## More
 

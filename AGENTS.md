@@ -32,8 +32,9 @@ built so that another monitor is one folder and one line: see
    program) or *inferred*. Keep that distinction when you add to them, and
    update `docs/status.md` when something moves from one to another.
 7. **State the platform truth.** The Windows backend and the PowerShell
-   scripts compile or parse and were never run. Linux ran on one board only
-   (a Radxa Zero 3W over HDMI). Say so until that changes.
+   scripts compile or parse and were never run. Linux ran on two boards only
+   (a Radxa Zero 3W and a ROCK 5B+, both over HDMI). Say so until that
+   changes.
 8. **Never run the maker's program** (Evnia Precision Center). It is read,
    not executed.
 

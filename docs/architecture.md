@@ -51,8 +51,8 @@ replies. `profile()` must not be called while the channel is held.
 `outputs.rs`. An `Output` is an `id` (`usb-c-3`), a name, whether it is
 connected, and the model of its display. Each backend gives
 `outputs() -> io::Result<Vec<Output>>` and
-`open(expected, chosen)`. macOS, Linux and Windows list their outputs (the
-lists of Linux and Windows were never run). macOS and Windows give a list of
+`open(expected, chosen)`. macOS, Linux and Windows list their outputs (that of
+Windows was never run). macOS and Windows give a list of
 displays with their channels; `listed` and `opened` in `outputs.rs` decide
 what is asked of which. Linux lists connectors: `drm.rs` reads them from
 sysfs and says which bus leads to each (`platforms.md`).

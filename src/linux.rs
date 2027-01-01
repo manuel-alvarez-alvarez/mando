@@ -1,7 +1,7 @@
 //! Linux: the I2C buses of the video outputs, `/dev/i2c-*` (module `i2c-dev`).
 //! The user needs read and write access to them, as the group `i2c` gives.
-//! Run on a Radxa Zero 3W (Armbian, HDMI) on 2026-12-24, before the list of
-//! outputs, which was never run on Linux: see docs/platforms.md.
+//! Run on a Radxa Zero 3W on 2026-12-24 and on a ROCK 5B+ on 2027-01-01
+//! (Armbian, HDMI): what was run on each is in docs/platforms.md.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};

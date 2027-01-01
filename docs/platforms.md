@@ -3,7 +3,7 @@
 | System | Backend | State |
 | --- | --- | --- |
 | macOS, Apple silicon | `src/macos.rs`: `IOAVService` of IOKit | run: every read, several writes, the server, HTTPS |
-| Linux | `src/linux.rs`: `/dev/i2c-*`, address 0x37 | run on one board only, a Radxa Zero 3W over HDMI |
+| Linux | `src/linux.rs`: `/dev/i2c-*`, address 0x37 | run on two boards, a Radxa Zero 3W and a ROCK 5B+, both over HDMI |
 | Windows | `src/windows.rs` | compiles; never run |
 
 The backend's `open(expected, chosen)` returns the link and the profile of
@@ -89,14 +89,18 @@ out. A connector leads to its I2C bus in one of two ways:
 
 Some drivers say neither. The connector then shows no model, and a monitor
 that answers on such a bus is in the list under the bus name, `i2c-5`.
-The Radxa's HDMI may be one of these (*inferred*, not run).
+The Zero 3W's HDMI may be one of these (*inferred*, not run).
 
 The number of a bus can change after a restart, or when a module loads. A
 chosen connector (`hdmi-a-1`) finds its bus again each time. A chosen bus
 (`i2c-5`) can then be another bus: choose again.
 
 A connector with no cable is asked nothing. A chosen connector opens its own
-bus only. None of this was run on a real Linux computer.
+bus only.
+
+*Run* on the ROCK 5B+ only: the list, with a connected and an empty HDMI
+connector, a monitor on a bus with no connector, and Automatic finding it.
+Choosing an output was not run on a real Linux computer.
 
 ### The owner's Radxa Zero 3W
 
@@ -127,6 +131,54 @@ Working with it:
 - `tools/radxa/armbian-headless.sh` prepares a fresh Armbian SD card
   (Wi-Fi, user, SSH key) from a Mac. It asks for the passwords itself;
   an agent must not handle them.
+
+### The owner's Radxa ROCK 5B+
+
+RK3588, Armbian 26.11 (kernel 7.3.11), HDMI0 to an HDMI input of the
+monitor.
+
+Why it needs more than the udev rule:
+
+- The HDMI controller's own I2C bus ("DesignWare HDMI QP") refuses 0x37
+  (*read*: `dw-hdmi-qp.c` of the kernel).
+- The trick of the Zero 3W does not work here. The HDMI DDC lines are on
+  GPIO4 pins 15 and 16, I2C5 reaches 14 and 15, and I2C8 reaches 16 and 17
+  (*read* from the device tree of the board).
+- The HDMI driver takes no other bus for DDC (`ddc-i2c-bus`).
+
+`tools/radxa/rock5bp-hdmi-ddc-gpio.dts` takes the two pins from HDMI and
+drives them in software (`i2c-gpio`). HDMI can then no longer read the EDID
+of the monitor, so the kernel gets it from a file. Save that file **before**
+the overlay is on, while HDMI can still read it. On the board, in the folder
+of the overlay:
+
+```
+cat /sys/class/drm/card0-HDMI-A-1/edid > monitor-edid.bin
+sudo install -D -m644 monitor-edid.bin /usr/lib/firmware/edid/monitor.bin
+printf '#!/bin/sh\n[ "$1" = prereqs ] && exit 0\n. /usr/share/initramfs-tools/hook-functions\ncopy_file firmware /usr/lib/firmware/edid/monitor.bin\n' | sudo tee /etc/initramfs-tools/hooks/monitor-edid
+sudo chmod +x /etc/initramfs-tools/hooks/monitor-edid
+sudo armbian-add-overlay rock5bp-hdmi-ddc-gpio.dts
+sudo sed -i 's|^extraargs=.*|& drm.edid_firmware=HDMI-A-1:edid/monitor.bin|' /boot/armbianEnv.txt
+sudo update-initramfs -u
+sudo reboot
+```
+
+The `sed` line needs an `extraargs=` line in that file, and must run once.
+Add the udev rule above as well. To undo the boot changes, also over SSH
+with no picture:
+
+```
+sudo sed -i '/^user_overlays=/d; s| drm.edid_firmware=[^ ]*||' /boot/armbianEnv.txt
+sudo reboot
+```
+
+The first command also removes any other overlay of yours from that line.
+
+Then (*run*): the monitor is on the bus `i2c-hdmi0-ddc`, and `mando` lists
+it under the bus name, here `i2c-9`. `HDMI-A-1` stays in the list with no
+model, since sysfs still links it to the bus of the controller. That bus was
+`i2c-9` before the overlay and `i2c-10` after it. Another screen on that
+port gets the EDID of this monitor.
 
 ## Windows (compiles, never run)
 

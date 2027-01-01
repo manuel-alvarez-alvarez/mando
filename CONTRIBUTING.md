@@ -173,7 +173,7 @@ To check a branch's commits before pushing:
   exact model with its owner present. A command without one of those is
   not merged.
 - **The platform truth**: Windows compiles and was never run; Linux ran
-  on one board. If your change is the first to run somewhere, say so and
+  on two boards. If your change is the first to run somewhere, say so and
   update `docs/platforms.md`.
 
 ## Where to start
