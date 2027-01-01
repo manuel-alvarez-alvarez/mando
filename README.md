@@ -167,8 +167,9 @@ On a Mac with more than one display, `mando` uses the first supported
 monitor. To choose another, open Settings, "Video output", or run
 `mando outputs` and `mando output <id>`. The choice stays after a restart.
 If the chosen monitor does not answer, no other one is used in its place:
-`mando output auto` returns to Automatic. Linux and Windows have no such
-list yet.
+`mando output auto` returns to Automatic. Windows has the same list, never
+run on a real machine; `docs/platforms.md` tells its limits. Linux has no
+such list yet.
 
 Details for each system, and what is known to work, are in
 [`docs/platforms.md`](docs/platforms.md) and [`docs/status.md`](docs/status.md).

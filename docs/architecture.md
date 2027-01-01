@@ -51,8 +51,8 @@ replies. `profile()` must not be called while the channel is held.
 `outputs.rs`. An `Output` is an `id` (`usb-c-3`), a name, whether it is
 connected, and the model of its display. Each backend gives
 `outputs() -> io::Result<Vec<Output>>` and
-`open(expected, chosen)`. Only macOS lists its outputs; Linux and Windows
-give an empty list and refuse a choice. What the system gives is a list of
+`open(expected, chosen)`. macOS and Windows list their outputs (Windows
+never run); Linux gives an empty list and refuses a choice. What the system gives is a list of
 displays with their channels; `listed` and `opened` in `outputs.rs` decide
 what is asked of which.
 
