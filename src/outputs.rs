@@ -109,13 +109,14 @@ pub fn report(outputs: Vec<Output>, chosen: Option<&str>) -> Value {
 }
 
 /// Keeps a choice (none for Automatic), where it is one of the outputs, and
-/// answers the list with it.
-pub fn choose(outputs: Vec<Output>, wanted: Option<&str>) -> io::Result<Value> {
+/// answers the list with it. `automatic` is the caller's word for Automatic,
+/// for the error that says what can be chosen.
+pub fn choose(outputs: Vec<Output>, wanted: Option<&str>, automatic: &str) -> io::Result<Value> {
     if let Some(id) = wanted {
         // A file that makes no sense holds no choice, and must not keep the owner from a new one.
         let all = with_chosen(outputs.clone(), chosen().ok().flatten().as_deref());
         if !all.iter().any(|one| one.id == id) {
-            let ids: Vec<_> = all.iter().map(|one| one.id.as_str()).chain(["auto"]).collect();
+            let ids: Vec<_> = all.iter().map(|one| one.id.as_str()).chain([automatic]).collect();
             return Err(bad(format!("'{id}' is not a video output of this computer: {}", ids.join(", "))));
         }
     }

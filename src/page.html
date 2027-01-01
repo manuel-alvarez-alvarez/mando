@@ -782,7 +782,7 @@
       if (busy || hand || dialog.open) { if (!moved(now)) late = true; return; }
       try { take(now); } catch (error) { missed(); }
       // Another page may have chosen: the list in view follows.
-      if (view === 'settings' && current === 'outputs') showOutputs();
+      if (view === 'settings' && current === 'outputs') showOutputs(true);
     };
     events.addEventListener('setting', told);
     // A stream that broke opens again by itself, every few seconds. Each failed try counts as an
@@ -921,15 +921,23 @@
     };
     const about = (one) => [one.model ? one.model + (one.supported ? '' : ', which Mando does not support') : one.connected === false ? '' : 'No monitor answers',
       one.connected === null ? 'Connection not known' : one.connected ? 'Connected' : 'Not connected'].filter(Boolean).join(' · ');
-    document.getElementById('outputs').replaceChildren(
+    const list = document.getElementById('outputs'), focused = list.contains(document.activeElement) ? document.activeElement.value : null;
+    list.replaceChildren(
       option(null, 'Automatic', chosen !== null ? 'The first output with a supported monitor.' : active ? 'Uses ' + name(active) + ' now.' : 'No output has a supported monitor that answers now.', true),
       ...outputs.outputs.map((one) => option(one.id, one.name, about(one), one.supported)));
+    if (focused !== null) [...list.querySelectorAll('input')].find((radio) => radio.value === focused)?.focus();
     document.getElementById('away-output').hidden = chosen === null;
   }
 
-  async function showOutputs() {
+  // With `echo`, after news of the server, which can be of this page's own choice: a list that is the same
+  // is left as it is, with the focus and the word under it.
+  async function showOutputs(echo) {
     let failed = null;
-    try { outputs = await call('/api/outputs'); drawOutputs(); outputsSaid(''); }
+    try {
+      const now = await call('/api/outputs');
+      if (echo && JSON.stringify(now) === JSON.stringify(outputs)) return;
+      outputs = now; drawOutputs(); outputsSaid('');
+    }
     catch (error) {
       failed = error;
       // The choice is not known, as with a file that makes no sense: nothing is marked, and Automatic is the way out.
@@ -950,7 +958,7 @@
       refresh();   // another monitor: the page is drawn again for it
     } catch (error) { await showOutputs(); outputsSaid(sentence(error.message), true); }
   }
-  document.getElementById('outputs-again').onclick = showOutputs;
+  document.getElementById('outputs-again').onclick = () => showOutputs();
 
   // ---- The computers. Kept by the server in a file: nothing goes to the monitor.
   let choices = { inputs: INPUT_NAMES, ports: [] };
