@@ -17,6 +17,7 @@ mod profile;
 mod settings;
 mod computers;
 mod dashboard;
+mod outputs;
 #[cfg(not(windows))]
 mod front;
 #[cfg(not(windows))]
@@ -24,36 +25,54 @@ mod mdns;
 #[cfg(not(windows))]
 mod tls;
 #[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(dead_code))]
 mod linux;
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
 mod macos;
 #[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
 mod windows;
 
-#[cfg(target_os = "linux")]
-use linux::open as link;
-#[cfg(target_os = "macos")]
-use macos::open as link;
-#[cfg(windows)]
-use windows::open as link;
+// The tests have displays of their own, and never reach a real one.
+#[cfg(test)]
+use outputs::fake as backend;
+#[cfg(all(target_os = "linux", not(test)))]
+use linux as backend;
+#[cfg(all(target_os = "macos", not(test)))]
+use macos as backend;
+#[cfg(all(windows, not(test)))]
+use windows as backend;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn link(_: Option<&'static Profile>) -> io::Result<(Box<dyn Link>, &'static Profile)> {
-    Err(io::Error::other("this system has no backend"))
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows, test)))]
+mod backend {
+    use super::{io, outputs, Profile};
+    pub fn outputs() -> io::Result<Vec<outputs::Output>> {
+        Ok(Vec::new())
+    }
+    pub fn open(_: Option<&'static Profile>, _: Option<&str>) -> io::Result<outputs::Opened> {
+        Err(io::Error::other("this system has no backend"))
+    }
 }
 
-/// The profile of the monitor that was found last, in this run of the program.
-static KNOWN: Mutex<Option<&'static Profile>> = Mutex::new(None);
+/// The profile of the monitor that was found last, in this run of the
+/// program, with the choice of an output it was found under.
+static KNOWN: Mutex<Option<(Option<String>, &'static Profile)>> = Mutex::new(None);
 
-fn known() -> Option<&'static Profile> {
-    *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// The profile found last under this choice. Under another choice it is the
+/// profile of another display, and says nothing.
+fn known(chosen: Option<&str>) -> Option<&'static Profile> {
+    let known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    known.as_ref().filter(|(under, _)| under.as_deref() == chosen).map(|(_, profile)| *profile)
 }
 
-/// The monitor that shows this computer, and its profile. The first time the
-/// display is asked its model; after that the profile's probe finds it again.
-fn open() -> io::Result<(Box<dyn Link>, &'static Profile)> {
-    let found = link(known())?;
-    *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(found.1);
+/// The monitor on the chosen output, or the one that is found without a
+/// choice, with its profile and its output. The first time the display is
+/// asked its model; after that the profile's probe finds it again.
+fn open() -> io::Result<outputs::Opened> {
+    let chosen = outputs::chosen()?;
+    let found = backend::open(known(chosen.as_deref()), chosen.as_deref())?;
+    *KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((chosen, found.1));
     Ok(found)
 }
 
@@ -62,10 +81,35 @@ fn open() -> io::Result<(Box<dyn Link>, &'static Profile)> {
 /// in reach the first that the program knows. Not to be called with the
 /// channel held.
 fn profile() -> &'static Profile {
-    known().unwrap_or_else(|| {
+    let kept = outputs::chosen().ok().and_then(|chosen| known(chosen.as_deref()));
+    kept.unwrap_or_else(|| {
         let _one = channel();
-        open().map_or(monitors::ALL[0], |(_, profile)| profile)
+        open().map_or(monitors::ALL[0], |(_, profile, _)| profile)
     })
+}
+
+/// What `mando monitor` says. With a chosen output it speaks of the monitor
+/// there or fails: the first profile would pass for that monitor.
+fn monitor() -> io::Result<Value> {
+    if outputs::chosen()?.is_none() {
+        return Ok(describe(profile()));
+    }
+    let _one = channel();
+    Ok(describe(open()?.1))
+}
+
+/// The video outputs of this computer, also where no monitor answers.
+fn outputs() -> io::Result<Value> {
+    let _one = channel();
+    let chosen = outputs::chosen()?;
+    Ok(outputs::report(backend::outputs()?, chosen.as_deref()))
+}
+
+/// Keeps the output for the commands from now on; none is Automatic. With
+/// the channel held, so that no command is under way on the other one.
+fn choose(wanted: Option<&str>) -> io::Result<Value> {
+    let _one = channel();
+    outputs::choose(backend::outputs()?, wanted)
 }
 
 /// The name of the setting of the KVM, for `mando kvm` and `/api/kvm`.
@@ -154,7 +198,7 @@ fn report(monitor: &mut dyn Link, setting: &Setting) -> io::Result<Value> {
 
 fn get(name: &str) -> io::Result<Value> {
     let _one = channel();
-    let (mut monitor, profile) = open()?;
+    let (mut monitor, profile, _) = open()?;
     report(monitor.as_mut(), setting(profile, name)?)
 }
 
@@ -171,7 +215,7 @@ fn gets(names: &str) -> io::Result<Value> {
         return Err(bad(format!("between 1 and {AT_ONCE} names, with commas between them")));
     }
     let _one = channel();
-    let (mut monitor, profile) = open()?;
+    let (mut monitor, profile, _) = open()?;
     // A name that is no setting fails the request before anything is read.
     let settings = names.iter().map(|name| setting(profile, name)).collect::<io::Result<Vec<_>>>()?;
     Ok(json!({ "values": reports(monitor.as_mut(), &settings) }))
@@ -188,7 +232,7 @@ fn reports(monitor: &mut dyn Link, settings: &[&Setting]) -> Vec<Value> {
 /// the value read back, or nothing where the monitor cannot say it.
 fn set(name: &str, word: &str, confirmed: bool) -> io::Result<Value> {
     let _one = channel();
-    let (mut monitor, profile) = open()?;
+    let (mut monitor, profile, _) = open()?;
     let setting = setting(profile, name)?;
     let value = setting.value(word, || monitor.get(setting).map(|(maximum, _)| maximum))?;
     if let (Some(warning), false) = (setting.warning, confirmed) {
@@ -235,7 +279,7 @@ fn table(profile: &Profile) -> Value {
 /// Every setting of a group, or of all, with its value: one line each.
 fn list(group: Option<&str>) -> io::Result<()> {
     let _one = channel();
-    let (mut monitor, profile) = open()?;
+    let (mut monitor, profile, _) = open()?;
     let chosen: Vec<_> = profile.settings.iter().filter(|setting| group.is_none_or(|group| setting.group == group)).collect();
     if chosen.is_empty() {
         let mut groups: Vec<_> = profile.settings.iter().map(|setting| setting.group).collect();
@@ -264,16 +308,16 @@ fn list(group: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
-/// What the page's first screen shows: the monitor, the port of the keyboard,
+/// What the page's first screen shows: the monitor, its output, the port of the keyboard,
 /// and how the screen is divided. Null for what the monitor has not, or did
 /// not answer.
-fn shown(link: &mut dyn Link, profile: &Profile) -> Value {
+fn shown(link: &mut dyn Link, profile: &Profile, output: Option<&str>) -> Value {
     let kvm = profile.keyboard.and_then(|keyboard| keyboard.read(link).ok());
     let layout = profile.screen.and_then(|screen| screen.read(link).ok()).map(|layout| {
         json!({ "mode": layout.mode.word(), "main": layout.main, "second": layout.second, "size": layout.size, "place": layout.place })
     });
     let sound = profile.sound.and_then(|sound| sound.read(link).ok());
-    json!({ "monitor": profile.id, "kvm": kvm, "sound": sound, "layout": layout })
+    json!({ "monitor": profile.id, "output": output, "kvm": kvm, "sound": sound, "layout": layout })
 }
 
 /// The pages that listen for the state: the open ends of their requests to
@@ -375,8 +419,8 @@ fn watch() {
 
 fn state() -> io::Result<Value> {
     let _one = channel();
-    let (mut link, profile) = open()?;
-    Ok(shown(link.as_mut(), profile))
+    let (mut link, profile, output) = open()?;
+    Ok(shown(link.as_mut(), profile, output.as_deref()))
 }
 
 /// What the page needs to know of the monitor before it draws: what it is,
@@ -440,7 +484,7 @@ fn heard(next: &Layout, keyboard: Option<&str>, all: &[computers::Computer]) -> 
 fn arrange(wanted: &Value) -> io::Result<Value> {
     let said = |field: &str| wanted.get(field).and_then(Value::as_str);
     let _one = channel();
-    let (mut link, profile) = open()?;
+    let (mut link, profile, output) = open()?;
     let link = link.as_mut();
     let screen = profile.screen.ok_or_else(|| bad(format!("this program cannot divide the screen of the {}", profile.name)))?;
     let now = screen.read(link)?;
@@ -491,7 +535,7 @@ fn arrange(wanted: &Value) -> io::Result<Value> {
             sound_to(link, profile, &input);
         }
     }
-    Ok(shown(link, profile))
+    Ok(shown(link, profile, output.as_deref()))
 }
 
 /// Keeps the list of computers, checked, and answers it.
@@ -528,7 +572,7 @@ fn switch(name: &str) -> io::Result<()> {
     let computer = computers::find_one(&all, name);
     let input = computer.map_or(name, |one| one.input.as_str());
     let _one = channel();
-    let (mut link, profile) = open()?;
+    let (mut link, profile, _) = open()?;
     let link = link.as_mut();
     let screen = profile.screen.ok_or_else(|| bad(format!("this program cannot change the input of the {}", profile.name)))?;
     if !screen.inputs().contains(&input) {
@@ -714,6 +758,12 @@ fn answer(request: &mut tiny_http::Request, door: &Door) -> (u16, &'static str, 
         (true, "/api/switch") => match field(&body(request, 1024), "input") {
             Some(input) => said(switch(&input).map(|()| json!({ "switched": input }))),
             None => fail(400, "the body needs an input".into()),
+        },
+        (false, "/api/outputs") => said(outputs()),
+        (true, "/api/outputs") => match body(request, 1024).as_ref().and_then(|body| body.get("output")) {
+            Some(Value::Null) => said(choose(None)),
+            Some(Value::String(id)) => said(choose(Some(id))),
+            _ => fail(400, "the body needs an output: its id, or null for Automatic".into()),
         },
         (false, "/api/computers") => (200, json, computers::report(&computers::load(computers::file().as_ref(), profile()), profile()).to_string()),
         (true, "/api/computers") => {
@@ -1004,6 +1054,8 @@ const USAGE: &str = "usage: mando status
        mando kvm <auto|usb-c|usb-up>
        mando switch <input|computer>   that picture alone, and its keyboard with it
        mando monitor                   which monitor this is, and what its screen can do
+       mando outputs                   the video outputs of this computer, and the one in use
+       mando output <id|auto>          the output for the commands; auto finds it by itself
        mando computers                 your computers: the input and the keyboard port of each
        mando computer add <name> <input> <usb-c|usb-up|none>
        mando computer remove <name>
@@ -1031,7 +1083,10 @@ fn main() {
         ["kvm", mode] => set(KVM, mode, false).and_then(|_| state()).map(show),
         ["switch", input] => switch(input),
         ["computers"] => Ok(show(computers::report(&computers::load(computers::file().as_ref(), profile()), profile()))),
-        ["monitor"] => Ok(show(describe(profile()))),
+        ["monitor"] => monitor().map(show),
+        ["outputs"] => outputs().map(show),
+        ["output", "auto"] => choose(None).map(show),
+        ["output", id] => choose(Some(id)).map(show),
         ["computer", "add", name, input, keyboard] => edited(name, Some((input, keyboard))).map(show),
         ["computer", "remove", name] => edited(name, None).map(show),
         ["serve", said @ ..] => options(said).and_then(serve),
@@ -1200,6 +1255,8 @@ mod tests {
 
     #[test]
     fn a_refused_post_does_not_wake_the_watcher() {
+        // Alone: the tests with displays wake it.
+        let _desk = Desk::with(&[]);
         *super::NEWS.0.lock().unwrap() = false;
         let reply = asked(b"POST /api/kvm HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\n");
         assert!(reply.starts_with("HTTP/1.1 403 "), "{reply}");
@@ -1342,5 +1399,145 @@ mod tests {
             assert!(door.admits(Some(&caller.parse().unwrap())), "{caller}");
         }
         assert!(door.knows("203.0.113.7") && door.knows("mando.local") && !door.knows("evil.example"));
+    }
+
+    use super::outputs::fake::{Desk, PHILIPS};
+
+    fn got(path: &str) -> (u16, serde_json::Value) {
+        said(&asked(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nConnection: close\r\n\r\n").as_bytes()))
+    }
+    fn posted(path: &str, body: &str) -> (u16, serde_json::Value) {
+        said(&asked(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nX-Mando: test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()))
+    }
+    fn said(reply: &str) -> (u16, serde_json::Value) {
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        (head.split(' ').nth(1).unwrap().parse().unwrap(), serde_json::from_str(body).unwrap())
+    }
+    /// The output that a command reaches, as the state names it.
+    fn in_use() -> serde_json::Value {
+        got("/api/state").1["output"].clone()
+    }
+
+    #[test]
+    fn without_a_choice_the_first_supported_display_is_used_each_time() {
+        let desk = Desk::with(&[("hdmi-1", Some("OTHER")), ("usb-c-3", Some(PHILIPS)), ("usb-c-1", Some(PHILIPS))]);
+        // Also the second time, when the profile is known and a probe would do.
+        assert_eq!((in_use(), in_use()), ("usb-c-3".into(), "usb-c-3".into()));
+        assert!(desk.asked().iter().all(|(id, what)| id == "usb-c-3" || (id == "hdmi-1" && *what == "model")));
+    }
+
+    #[test]
+    fn the_list_has_each_display_and_asks_it_only_its_model() {
+        let desk = Desk::with(&[("hdmi-1", Some("OTHER")), ("usb-c-3", Some(PHILIPS)), ("usb-c-1", None)]);
+        let (status, list) = got("/api/outputs");
+        assert_eq!(status, 200);
+        assert_eq!(
+            list,
+            serde_json::json!({ "chosen": null, "active": "usb-c-3", "outputs": [
+                { "id": "hdmi-1", "name": "HDMI 1", "connected": true, "model": "OTHER", "supported": false },
+                { "id": "usb-c-3", "name": "USB-C 3", "connected": true, "model": PHILIPS, "supported": true },
+                { "id": "usb-c-1", "name": "USB-C 1", "connected": true, "model": null, "supported": false },
+            ] })
+        );
+        assert_eq!(desk.asked(), ["hdmi-1", "usb-c-3", "usb-c-1"].map(|id| (id.to_string(), "model")));
+    }
+
+    #[test]
+    fn the_list_comes_also_when_no_monitor_answers() {
+        let desk = Desk::with(&[("usb-c-3", None)]);
+        let (status, list) = got("/api/outputs");
+        assert_eq!((status, &list["active"], &list["outputs"][0]["id"]), (200, &serde_json::Value::Null, &"usb-c-3".into()));
+        desk.now(&[]);
+        assert_eq!(got("/api/outputs"), (200, serde_json::json!({ "chosen": null, "active": null, "outputs": [] })));
+    }
+
+    #[test]
+    fn a_choice_holds_for_the_next_command_until_automatic_again() {
+        let desk = Desk::with(&[("usb-c-3", Some(PHILIPS)), ("usb-c-1", Some(PHILIPS))]);
+        assert_eq!(in_use(), "usb-c-3");
+        let (status, list) = posted("/api/outputs", r#"{"output": "usb-c-1"}"#);
+        assert_eq!((status, &list["chosen"], &list["active"]), (200, &"usb-c-1".into(), &"usb-c-1".into()));
+        assert_eq!(got("/api/outputs").1, list);
+        desk.asked();
+        assert_eq!(in_use(), "usb-c-1");
+        // The display is asked its model anew: what was known was of the other one.
+        assert_eq!(desk.asked()[0], ("usb-c-1".to_string(), "model"));
+        // Nothing of the choice is in memory alone: a server that starts again has it.
+        *super::KNOWN.lock().unwrap() = None;
+        assert_eq!(in_use(), "usb-c-1");
+        let (status, list) = posted("/api/outputs", r#"{"output": null}"#);
+        assert_eq!((status, &list["chosen"], &list["active"]), (200, &serde_json::Value::Null, &"usb-c-3".into()));
+        assert_eq!(in_use(), "usb-c-3");
+    }
+
+    #[test]
+    fn an_output_that_is_not_listed_is_refused_and_the_choice_stays() {
+        let _desk = Desk::with(&[("usb-c-3", Some(PHILIPS)), ("usb-c-1", Some(PHILIPS))]);
+        posted("/api/outputs", r#"{"output": "usb-c-1"}"#);
+        for wrong in [r#"{"output": "hdmi-9"}"#, r#"{"output": 3}"#, "{}", "nonsense"] {
+            assert_eq!(posted("/api/outputs", wrong).0, 400, "{wrong}");
+        }
+        assert_eq!(in_use(), "usb-c-1");
+    }
+
+    #[test]
+    fn a_choice_that_another_program_writes_holds_without_a_restart() {
+        let desk = Desk::with(&[("usb-c-3", Some(PHILIPS)), ("usb-c-1", Some(PHILIPS))]);
+        assert_eq!(in_use(), "usb-c-3");
+        std::fs::write(desk.folder.join("output.json"), r#"{"output": "usb-c-1"}"#).unwrap();
+        assert_eq!(in_use(), "usb-c-1");
+    }
+
+    #[test]
+    fn a_chosen_output_that_does_not_answer_fails_by_name_and_no_other_display_is_asked() {
+        let desk = Desk::with(&[("usb-c-3", Some(PHILIPS)), ("usb-c-1", Some(PHILIPS))]);
+        posted("/api/outputs", r#"{"output": "usb-c-1"}"#);
+        assert_eq!(in_use(), "usb-c-1");
+        for gone in [&[("usb-c-3", Some(PHILIPS)), ("usb-c-1", None)][..], &[("usb-c-3", Some(PHILIPS))], &[("usb-c-3", Some(PHILIPS)), ("usb-c-1", Some("OTHER"))]] {
+            desk.now(gone);
+            // A model is asked only where nothing is known of the display.
+            *super::KNOWN.lock().unwrap() = None;
+            let answers = [
+                got("/api/state"),
+                got("/api/settings/brightness"),
+                got("/api/values?names=brightness"),
+                posted("/api/settings/brightness", r#"{"value": "50"}"#),
+                posted("/api/kvm", r#"{"mode": "usb-c"}"#),
+                posted("/api/layout", r#"{"mode": "off"}"#),
+                posted("/api/switch", r#"{"input": "usb-c"}"#),
+            ];
+            for (status, answer) in answers {
+                assert_eq!(status, 503, "{answer}");
+                assert!(answer["error"].as_str().unwrap().contains("USB-C 1"), "{answer}");
+            }
+            assert!(super::monitor().unwrap_err().to_string().contains("USB-C 1"));
+            assert!(super::list(None).unwrap_err().to_string().contains("USB-C 1"));
+            assert!(desk.asked().iter().all(|(id, what)| id == "usb-c-1" && *what == "model"));
+        }
+        // It stays in the list, and Automatic can be chosen again.
+        desk.now(&[("usb-c-3", Some(PHILIPS))]);
+        let list = got("/api/outputs").1;
+        assert_eq!((&list["chosen"], &list["active"]), (&"usb-c-1".into(), &serde_json::Value::Null));
+        assert_eq!(list["outputs"][1], serde_json::json!({ "id": "usb-c-1", "name": "USB-C 1", "connected": false, "model": null, "supported": false }));
+        assert_eq!(posted("/api/outputs", r#"{"output": null}"#).1["outputs"].as_array().unwrap().len(), 1);
+        assert_eq!(in_use(), "usb-c-3");
+    }
+
+    #[test]
+    fn a_choice_file_that_makes_no_sense_is_named_and_can_be_replaced() {
+        let desk = Desk::with(&[("usb-c-3", Some(PHILIPS))]);
+        let file = desk.folder.join("output.json");
+        std::fs::create_dir_all(&desk.folder).unwrap();
+        for nonsense in ["", "nonsense", "[]", "{}", r#"{"output": 3}"#, r#"{"output": "USB C"}"#] {
+            std::fs::write(&file, nonsense).unwrap();
+            for path in ["/api/state", "/api/outputs"] {
+                let (status, answer) = got(path);
+                assert_eq!(status, 503, "{nonsense}");
+                assert!(answer["error"].as_str().unwrap().contains(file.to_str().unwrap()), "{answer}");
+            }
+        }
+        assert!(desk.asked().is_empty());
+        assert_eq!(posted("/api/outputs", r#"{"output": "usb-c-3"}"#).0, 200);
+        assert_eq!(in_use(), "usb-c-3");
     }
 }

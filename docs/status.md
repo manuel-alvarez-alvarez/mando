@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-26. Update this file whenever something is run for
+Last updated 2027-01-01. Update this file whenever something is run for
 the first time or a claim changes.
 
 ## Verified on the real monitor (run)
@@ -20,6 +20,31 @@ real mouse drags, and their values read from the real monitor, in headless
 Chrome against a test server on the Mac. No tile's control was used to
 change a setting there (it is the same code as a row of Settings), and no
 finger has dragged one.
+
+## The choice of the video output, 2027-01-01
+
+Run on the Mac (M4 Max, macOS 27.3) with the real monitor on USB-C, its
+only external display; a scratch home, reads only:
+
+- `mando outputs` and `GET /api/outputs`: one output, `usb-c-3`, with the
+  model of the monitor. `status` reaches the same monitor as the build
+  before it, with no choice and with `usb-c-3` chosen.
+- The choice kept over a restart of the server. `mando output auto` beside
+  a running server: its next answer came from the monitor again.
+- A choice of `hdmi-1`, where nothing is plugged in: `status`, `monitor`,
+  `list` and `GET /api/state` failed with its name.
+- The group "Video output" in headless Chrome against that server.
+
+Run with made-up displays only, in unit tests over HTTP or in headless
+Chrome against a stand-in server: two and more displays, one with no
+profile, one that does not answer, one that is unplugged, and every open
+page following a change to another monitor.
+
+Not run: a second real display, a display on HDMI, a dock, a Mac other
+than this one, unplugging the chosen monitor, the order of several
+displays after a restart. Linux was type-checked from the Mac (with a
+stand-in for the C compiler, so nothing was linked) and Windows compiled;
+neither was run.
 
 ## The security review of 2026-12-24
 

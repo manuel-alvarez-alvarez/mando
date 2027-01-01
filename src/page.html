@@ -227,7 +227,20 @@
   .link { background: none; border: 0; padding: 0; color: var(--picture); font-weight: 600; cursor: pointer; font-size: .9rem; }
   .link:hover { text-decoration: underline; text-underline-offset: 3px; }
   .none { color: var(--quiet); padding: 1rem 0; }
-  #groups[inert] { opacity: .45; }
+  .group[inert] { opacity: .45; }
+
+  /* The video outputs of the computer that runs the server: one of them, or Automatic. */
+  .output { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .1rem .9rem; align-items: center; padding: .8rem 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .output:last-child { border-bottom: 0; }
+  .output input { width: 1.15rem; height: 1.15rem; margin: 0; accent-color: var(--picture); }
+  .output b { display: block; font-weight: 600; }
+  .output small { display: block; font-size: .85rem; color: var(--quiet); }
+  .output .used { padding: .14rem .6rem; border-radius: 999px; background: var(--picture); color: var(--on-picture); font-size: .8rem; font-weight: 600; }
+  .output:has(input:disabled) { cursor: default; }
+  .output:has(input:disabled) b { color: var(--quiet); }
+  #outputs-said { padding: .6rem 0; font-size: .9rem; color: var(--quiet); }
+  #outputs-said:empty { display: none; }
+  #outputs-said.bad { color: var(--bad); }
 
   .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 21rem); gap: .2rem 1.5rem; align-items: center; padding: .75rem 0; border-bottom: 1px solid var(--line); }
   .group > :last-child { border-bottom: 0; }
@@ -335,7 +348,7 @@
       <p class="board-said" id="board-said" role="status"></p>
     </section>
 
-    <p class="away" id="away" hidden>The monitor gives no answer. Check its cable to this device and that the monitor is on; this page starts again by itself.</p>
+    <p class="away" id="away" hidden>The monitor gives no answer. Check its cable to this device and that the monitor is on; this page starts again by itself. <span id="away-output" hidden>A video output was chosen for it: see Settings, Video output.</span></p>
   </section>
 
   <section id="view-settings" class="settings" aria-label="Settings" hidden>
@@ -344,6 +357,12 @@
       <nav id="nav" aria-label="Groups of settings"></nav>
     </div>
     <div id="groups">
+      <section class="group" data-group="outputs" hidden>
+        <header><h2 id="outputs-title">Video output</h2><button class="link" id="outputs-again" type="button">Read again</button></header>
+        <p class="lead">Where the monitor is plugged into the computer that runs Mando. Every command goes to the monitor on this output.</p>
+        <div id="outputs" role="radiogroup" aria-labelledby="outputs-title"></div>
+        <p id="outputs-said" role="status"></p>
+      </section>
       <section class="group" data-group="computers" hidden>
         <header><h2>Computers</h2><button class="link" id="add-computer" type="button">Add a computer</button></header>
         <p class="lead">What is plugged into the monitor: a name of yours, the input that is its picture, and the USB port of the monitor that carries its keyboard. The Screen view names the inputs by this and moves the keyboard with a picture. Nothing here goes to the monitor.</p>
@@ -401,7 +420,7 @@
   }
 
   // ---- Words. The server names things for a command line; here they are named for a person.
-  const GROUPS = { app: 'Install as an app', input: 'Inputs and USB', pip: 'Second picture', picture: 'Picture', color: 'Color', game: 'Gaming', sound: 'Sound',
+  const GROUPS = { outputs: 'Video output', app: 'Install as an app', input: 'Inputs and USB', pip: 'Second picture', picture: 'Picture', color: 'Color', game: 'Gaming', sound: 'Sound',
                    light: 'Ambiglow and lights', menu: "The monitor's menu", power: 'Power', panel: 'OLED panel care' };
   // name: [label, help, words of its values or the verb of its button]
   const COPY = {
@@ -533,6 +552,7 @@
   let computers = [];  // the owner's: a name, the input of its picture, the port of its keyboard or null
   let state = null;   // the last answer of the monitor
   let here = null;    // true while the monitor answers
+  let output;         // the video output the state came from, by its id; null where the system names none
   let misses = 0;
   let busy = 0;       // changes on their way: the state is not read meanwhile
 
@@ -711,20 +731,27 @@
       if (now.error) throw new Error(now.error);
       // Another monitor than the page was drawn for: everything is asked again.
       if (monitor && now.monitor && now.monitor !== monitor.id) return location.reload();
+      // The same for another output: a second monitor of the same model has values of its own.
+      if (output === undefined) output = now.output ?? null;
+      else if ((now.output ?? null) !== output) return location.reload();
       // An answer without the layout is half an answer: a read was missed. Unless this monitor has none to give.
       if (!now.layout && monitor && !monitor.screen) { showSettingsOnly(); now.layout = null; }
       else if (!now.layout) throw new Error('no layout');
       if (!forced && (busy || hand)) return;
       if (now.layout) showState(now);
-      if (here !== true) { here = true; link(true); document.getElementById('away').hidden = true; document.getElementById('groups').inert = false; document.getElementById('tiles').inert = false; if (view === 'settings') arrange(); readTiles(); }
+      if (here !== true) { here = true; link(true); showOutputs(); document.getElementById('away').hidden = true; rest(false); document.getElementById('tiles').inert = false; if (view === 'settings') arrange(); readTiles(); }
       misses = 0;
   }
   function missed() {
       // One missed answer happens; two in a row mean the monitor is gone.
-      if (++misses < 2) { if (here === null) setTimeout(refresh, 700); return; }
+      // The server tells an error once, so the second time is asked for here.
+      if (++misses < 2) { setTimeout(refresh, 700); return; }
       showAway();
-      if (here !== false) { here = false; link(false); document.getElementById('away').hidden = false; document.getElementById('groups').inert = true; document.getElementById('tiles').inert = true; }
+      if (here !== false) { here = false; link(false); showOutputs(); document.getElementById('away').hidden = false; rest(true); document.getElementById('tiles').inert = true; }
   }
+
+  // Without an answer the settings rest. The choice of the output does not: it can be what is wrong.
+  function rest(still) { for (const group of document.querySelectorAll('.group')) group.inert = still && group.dataset.group !== 'outputs'; }
 
   // ---- The state as it changes. The server reads the monitor for every open page and sends what is
   // new (also what another device changed), so this page does not ask again and again. The stream is
@@ -736,6 +763,8 @@
     events.onmessage = (event) => {
       if (busy || hand || dialog.open) return;
       try { take(JSON.parse(event.data)); } catch (error) { missed(); }
+      // Another page may have chosen: the list in view follows.
+      if (view === 'settings' && current === 'outputs') showOutputs();
     };
     events.addEventListener('setting', told);
     // A stream that broke opens again by itself, every few seconds. Each failed try counts as an
@@ -857,6 +886,51 @@
     change(withKeyboard(wanted, { ...layout, ...wanted }, layout.main), { off: 'One picture', pbp: 'Side by side', pip: 'One in a corner' }[wanted.mode]);
   };
   for (const button of document.querySelectorAll('[data-size]')) button.onclick = () => change({ size: button.dataset.size }, 'Changing the size');
+
+  // ---- The video outputs of the computer that runs the server, and the one it uses.
+  let outputs = null;   // the last list of the server
+  const outputsSaid = (text, bad) => { const said = document.getElementById('outputs-said'); said.textContent = text; said.className = bad ? 'bad' : ''; };
+
+  function drawOutputs() {
+    const { chosen, active } = outputs, name = (id) => outputs.outputs.find((one) => one.id === id)?.name || id;
+    const option = (id, title, about, can) => {
+      const radio = element('input', { type: 'radio', name: 'output', value: id ?? '', checked: chosen === id, disabled: !can });
+      radio.onchange = () => chooseOutput(id);
+      return element('label', { className: 'output' }, radio, element('span', {}, element('b', { textContent: title }), element('small', { textContent: about })),
+        id !== null && id === active && element('span', { className: 'used', textContent: 'In use' }));
+    };
+    const about = (one) => [one.model ? one.model + (one.supported ? '' : ', which Mando does not support') : one.connected === false ? '' : 'No monitor answers',
+      one.connected === null ? 'Connection not known' : one.connected ? 'Connected' : 'Not connected'].filter(Boolean).join(' · ');
+    document.getElementById('outputs').replaceChildren(
+      option(null, 'Automatic', chosen !== null ? 'The first output with a supported monitor.' : active ? 'Uses ' + name(active) + ' now.' : 'No output has a supported monitor that answers now.', true),
+      ...outputs.outputs.map((one) => option(one.id, one.name, about(one), one.supported)));
+    document.getElementById('away-output').hidden = chosen === null;
+  }
+
+  async function showOutputs() {
+    let failed = null;
+    try { outputs = await call('/api/outputs'); drawOutputs(); outputsSaid(''); }
+    catch (error) {
+      failed = error;
+      // The choice is not known, as with a file that makes no sense: nothing is marked, and Automatic is the way out.
+      outputs = { outputs: [], ...outputs, chosen: undefined, active: null }; drawOutputs();
+      outputsSaid(sentence(error.message), true);
+    }
+    const none = !failed && !outputs.outputs.length;
+    for (const tab of document.querySelectorAll('#nav [data-group="outputs"]')) tab.hidden = none;
+    if (none && current === 'outputs') { current = 'computers'; if (rows.size) arrange(); }
+  }
+
+  async function chooseOutput(id) {
+    outputsSaid('Changing');
+    try {
+      outputs = await call('/api/outputs', { output: id });
+      drawOutputs(); outputsSaid('Saved.');
+      document.querySelector('#outputs input:checked')?.focus();
+      refresh();   // another monitor: the page is drawn again for it
+    } catch (error) { await showOutputs(); outputsSaid(sentence(error.message), true); }
+  }
+  document.getElementById('outputs-again').onclick = showOutputs;
 
   // ---- The computers. Kept by the server in a file: nothing goes to the monitor.
   let choices = { inputs: INPUT_NAMES, ports: [] };
@@ -1238,7 +1312,7 @@
 
   // Shows the group in the list at the left, or with words in the search box every row that has them.
   // Groups written in the page itself, not made from the table of settings.
-  const FIXED = ['computers', 'app'];
+  const FIXED = ['outputs', 'computers', 'app'];
 
   // ---- The page as an app: a window and an icon of its own. A browser that can install it by itself says so
   // with an event; the others have a menu for it, and the page tells where.
@@ -1301,12 +1375,12 @@
     const settings = await call('/api/settings');
     table = settings;
     const groups = document.getElementById('groups'), nav = document.getElementById('nav');
-    const names = ['computers', ...new Set(settings.map((setting) => setting.group)), 'app'];
-    if (!names.includes(current)) current = names[0];
+    const names = ['outputs', 'computers', ...new Set(settings.map((setting) => setting.group)), 'app'];
+    if (!names.includes(current)) current = 'computers';
     for (const group of names) {
       const tab = element('button', { type: 'button', textContent: GROUPS[group] || capital(group) });
       tab.dataset.group = group;
-      tab.onclick = () => { current = group; history.replaceState(null, '', '#' + group); document.getElementById('find').value = ''; arrange(); };
+      tab.onclick = () => { if (group === 'outputs') showOutputs(); current = group; history.replaceState(null, '', '#' + group); document.getElementById('find').value = ''; arrange(); };
       nav.append(tab);
       if (FIXED.includes(group)) continue;
       const again = element('button', { className: 'link', type: 'button', textContent: 'Read again' });
@@ -1321,10 +1395,12 @@
       }
       groups.append(section);
     }
+    if (here === false) rest(true);
     for (const row of rows.values()) row.allow();
     groups.append(element('p', { className: 'none', id: 'nothing', hidden: true, textContent: 'No setting has those words. Try a shorter one, like "blue" or "usb".' }));
     document.getElementById('find').oninput = arrange;
     arrange();
+    showOutputs();
     try { pinned = (await call('/api/dashboard')).settings.filter((name) => table.some((one) => one.name === name)); } catch {}
     showBoard();
   }
