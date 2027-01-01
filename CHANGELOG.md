@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0](https://github.com/manuel-alvarez-alvarez/mando/compare/v0.1.3...v0.2.0) (2027-01-01)
+
+
+### Features
+
+* **linux:** list the video outputs and choose one ([#20](https://github.com/manuel-alvarez-alvarez/mando/issues/20)) ([5673b83](https://github.com/manuel-alvarez-alvarez/mando/commit/5673b83be67fd1f7587d541bde278d6dee6feaba))
+* list the video outputs of a Mac and choose one ([#18](https://github.com/manuel-alvarez-alvarez/mando/issues/18)) ([408feb2](https://github.com/manuel-alvarez-alvarez/mando/commit/408feb2253a492d9e1bdd51b9bf4aacd58b7b0f9))
+* **windows:** list the video outputs and choose one ([#21](https://github.com/manuel-alvarez-alvarez/mando/issues/21)) ([950fbe5](https://github.com/manuel-alvarez-alvarez/mando/commit/950fbe51cb0375dbd13ec9fc3ca5c0214a41a5bd))
+
+
+### Bug Fixes
+
+* **server:** follow the addresses for mando.local and HTTPS ([#22](https://github.com/manuel-alvarez-alvarez/mando/issues/22)) ([862bd3f](https://github.com/manuel-alvarez-alvarez/mando/commit/862bd3f0b27bb3793c67b107e2189204932ba333))
+
 ## [0.1.3](https://github.com/manuel-alvarez-alvarez/mando/compare/v0.1.2...v0.1.3) (2026-12-26)
 
 
